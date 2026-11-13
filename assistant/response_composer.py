@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 from assistant.core_profile import about_alexandre_section, load_core_profile
+from assistant.event_grounding import current_event
 from assistant.personal_facts import missing_personal_fact_reply
 from assistant.personal_memory_commands import guard_memory_claim, relevant_personal_request
 from assistant.privacy import PERSONAL, PRIVATE
@@ -220,13 +221,18 @@ class ResponseComposer:
         if request.task_profile is not None:
             generation_kwargs["task_profile"] = request.task_profile
 
+        event = current_event(request.intent, request.user_message, request.history)
+        system_prompt = _system_prompt_for(request)
+        if event is not None:
+            system_prompt += "\n\n" + event.instruction(request.response_language)
+
         try:
             _mark_llm_source(self.llm, "RESPONSE_COMPOSER")
             _mark_llm_privacy(self.llm, *_privacy_for(request.intent, request.task_profile))
             reply = self.llm.chat(
                 _with_language_anchor(self._user_prompt(request), request.response_language),
                 history=request.history,
-                system_prompt=_system_prompt_for(request),
+                system_prompt=system_prompt,
                 **generation_kwargs,
             )
         except ProviderConfigurationError:
@@ -249,6 +255,8 @@ class ResponseComposer:
         if _looks_like_copied_evidence(reply, request.facts):
             return _simple_fallback(request)
 
+        if event is not None:
+            reply = event.guard(reply, request.response_language)
         return guard_memory_claim(reply, request.response_language) if request.intent in {"conversation", "general_conversation", "social"} else reply
 
     def regenerate(
