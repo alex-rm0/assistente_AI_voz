@@ -6,7 +6,12 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 from assistant.core_profile import about_alexandre_section, load_core_profile
-from assistant.conversation_guidance import declined_topic_constraint, guard_declined_curiosity
+from assistant.conversation_guidance import (
+    declined_topic_constraint,
+    guard_declined_curiosity,
+    guard_selected_question,
+    question_goal_anchor,
+)
 from assistant.event_grounding import current_event
 from assistant.personal_facts import missing_personal_fact_reply
 from assistant.personal_memory_commands import guard_memory_claim, relevant_personal_request
@@ -98,6 +103,9 @@ def _closing_line(request: ComposerRequest, *, english: bool) -> str:
     # applies, that invitation is replaced by a short note in the same
     # position; the language anchor (_with_language_anchor) stays last.
     if request.question_discipline_instruction.startswith("CONTEXTUAL_CURIOSITY:"):
+        anchor = question_goal_anchor(request.question_discipline_instruction, english)
+        if anchor:
+            return anchor
         if "\nQUESTION_GOAL:" in request.question_discipline_instruction:
             return ("(Ask one natural question about the selected unknown aspect, not a generic invitation.)" if english else
                     "(Faz uma pergunta natural sobre o aspeto desconhecido selecionado, não um convite genérico.)")
@@ -264,6 +272,7 @@ class ResponseComposer:
         if event is not None:
             reply = event.guard(reply, request.response_language)
         if conversational:
+            reply = guard_selected_question(reply, request.question_discipline_instruction, request.response_language)
             reply = guard_declined_curiosity(reply, request.user_message, request.history,
                                              request.question_discipline_instruction, request.response_language)
         return guard_memory_claim(reply, request.response_language) if request.intent in {"conversation", "general_conversation", "social"} else reply

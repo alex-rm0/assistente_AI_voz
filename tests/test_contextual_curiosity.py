@@ -293,3 +293,89 @@ def test_clear_segment_does_not_inherit_decline(tmp_path):
     engine._conversation_segment_start = len(engine.memory.load())
     instruction = engine._presence_question_discipline_instruction("just chat", "GENERAL_CONVERSATION")
     assert "DECLINED_TOPIC:" not in instruction
+
+
+@pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
+def test_final_anchor_names_actual_topic_and_gap(language):
+    from assistant.response_composer import ComposerRequest, ResponseComposer
+    model = SimpleNamespace(search_personal_model=lambda *a, **kw: [preference()])
+    guidance, _ = grounded_guidance("Quero conversar.", [], None, model)
+    request = ComposerRequest(intent="conversation", user_message="Quero conversar.",
+                              response_language=language, question_discipline_instruction="CONTEXTUAL_CURIOSITY:\n" + guidance)
+    prompt = ResponseComposer._user_prompt(request)
+    last = prompt.splitlines()[-1]
+    assert "pintar aguarelas" in last and "appeal" in last
+
+
+@pytest.mark.parametrize("bad_reply,expected", [
+    ("Of course. How has your week been so far?", "Of course."),
+    ("What's on your mind?", "Of course."),
+    ("What would you like to talk about?", "Of course."),
+    ("Do you find painting helps you relax after a long day of studying?", "Of course."),
+])
+def test_selected_gap_does_not_turn_into_generic_or_leading_question(bad_reply, expected):
+    from assistant.response_composer import ComposerRequest, ResponseComposer
+    model = SimpleNamespace(search_personal_model=lambda *a, **kw: [preference()])
+    guidance, _ = grounded_guidance("Quero conversar.", [], None, model)
+    calls = []
+    def chat(*a, **kw):
+        calls.append(kw)
+        return bad_reply
+    reply = ResponseComposer(SimpleNamespace(chat=chat)).compose(ComposerRequest(
+        intent="conversation", user_message="Quero conversar.", response_language="en-GB",
+        question_discipline_instruction="CONTEXTUAL_CURIOSITY:\n" + guidance))
+    assert reply == expected
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("language,reply", [
+    ("en-GB", "What draws you to painting watercolours?"),
+    ("en-GB", "What do you like about it?"),
+    ("en-GB", "What do you like most about it?"),
+    ("pt-PT", "O que te atrai nas aguarelas?"),
+])
+def test_relevant_open_question_is_preserved(language, reply):
+    from assistant.response_composer import ComposerRequest, ResponseComposer
+    model = SimpleNamespace(search_personal_model=lambda *a, **kw: [preference()])
+    guidance, _ = grounded_guidance("Quero conversar.", [], None, model)
+    result = ResponseComposer(SimpleNamespace(chat=lambda *a, **kw: reply)).compose(ComposerRequest(
+        intent="conversation", user_message="Quero conversar.", response_language=language,
+        question_discipline_instruction="CONTEXTUAL_CURIOSITY:\n" + guidance))
+    assert result == reply
+
+
+def test_question_about_another_subject_does_not_close_this_gap():
+    model = SimpleNamespace(search_personal_model=lambda *a, **kw: [preference("I enjoy painting")])
+    history = [{"role": "assistant", "content": "What draws you to cooking?"},
+               {"role": "user", "content": "The flavours."}]
+    assert goal_from(grounded_guidance("just chat", history, None, model)[0])["gap"] == "appeal"
+
+
+def test_answered_aspect_is_not_asked_again_instead_of_selected_origin():
+    from assistant.response_composer import ComposerRequest, ResponseComposer
+    model = SimpleNamespace(search_personal_model=lambda *a, **kw: [preference("I enjoy painting because it calms me")])
+    guidance, _ = grounded_guidance("just chat", [], None, model)
+    assert goal_from(guidance)["gap"] == "origin"
+    request = ComposerRequest(intent="conversation", user_message="just chat", response_language="en-GB",
+                              question_discipline_instruction="CONTEXTUAL_CURIOSITY:\n" + guidance)
+    assert ResponseComposer(SimpleNamespace(chat=lambda *a, **kw: "What draws you to it?")).compose(request) == "Of course."
+    good = "How did your interest in painting start?"
+    assert ResponseComposer(SimpleNamespace(chat=lambda *a, **kw: good)).compose(request) == good
+
+
+def test_selected_goal_does_not_force_a_question_or_change_other_paths():
+    from assistant.response_composer import ComposerRequest, ResponseComposer
+    model = SimpleNamespace(search_personal_model=lambda *a, **kw: [preference()])
+    guidance, _ = grounded_guidance("just chat", [], None, model)
+    request = ComposerRequest(intent="conversation", user_message="just chat", response_language="en-GB",
+                              question_discipline_instruction="CONTEXTUAL_CURIOSITY:\n" + guidance)
+    assert ResponseComposer(SimpleNamespace(chat=lambda *a, **kw: "Of course.")).compose(request) == "Of course."
+    request.question_discipline_instruction = ""
+    question = "When is the exam?"
+    assert ResponseComposer(SimpleNamespace(chat=lambda *a, **kw: question)).compose(request) == question
+
+
+@pytest.mark.parametrize("payload", ["not JSON", '[]', '{"source":"PERSONAL_MODEL","gap":[],"topic":"painting"}'])
+def test_malformed_goal_is_not_an_executable_instruction(payload):
+    from assistant.conversation_guidance import selected_question_goal
+    assert selected_question_goal("CONTEXTUAL_CURIOSITY:\nQUESTION_GOAL:" + payload) is None
