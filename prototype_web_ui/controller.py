@@ -16,6 +16,7 @@ from assistant.model_warmup import ModelWarmup, find_ollama_provider, unload_oll
 from assistant.secret_storage import sanitize_secret_error
 from assistant.response_language import localize
 from assistant.tts import TTSError, play_audio_file
+from assistant.tts_sentences import split_for_speech
 from assistant.voice_input import VoiceInputError, VoiceNoSpeechDetected, VoiceTranscriber, check_voice_runtime
 from assistant.voice_wake import classify_voice_wake_intent, wake_acknowledgement_text
 from assistant.turn_input import CaptureScope, TurnInput
@@ -232,16 +233,82 @@ class EchoTTSWorker(QObject):
     @Slot()
     def run(self) -> None:
         try:
-            try:
-                result = self.tts_manager.speak_to_file(self.text, response_language=self.response_language)
-            except TypeError:
-                result = self.tts_manager.speak_to_file(self.text)
-            if self.stop_event.is_set():
-                self.finished.emit(_json_payload({"stopped": True}))
-                return
-            self.playbackStarted.emit(
-                _json_payload(
+            # A reply of two or more sentences is spoken sentence by sentence, so the
+            # first sound does not wait for the whole reply to be synthesised. Anything
+            # else, or a failure before the first sentence, takes the single-file path.
+            if not self._speak_by_sentence():
+                self._speak_whole()
+        except Exception as exc:
+            self.failed.emit(_bounded_tts_error(exc))
+
+    def _speak_by_sentence(self) -> bool:
+        """Speak the reply sentence by sentence. False means "not handled": the
+        caller then speaks the whole reply as one file, as before.
+
+        Runs entirely on this worker's thread. The next sentence is synthesised
+        by the TTS provider's own process while this thread plays the current
+        one (see TTSManager.speak_sentences). stop_event (STOP, barge-in,
+        shutdown) ends the sentence being played and the whole queue."""
+        speak_sentences = getattr(self.tts_manager, "speak_sentences", None)
+        if not callable(speak_sentences):
+            return False
+        try:
+            sentences = split_for_speech(self.text)
+        except Exception:
+            return False
+        if len(sentences) < 2:
+            return False
+        stream = speak_sentences(sentences, response_language=self.response_language)
+        played = 0
+        playback_ms = 0.0
+        voice_id = ""
+        try:
+            while True:
+                try:
+                    result = next(stream)
+                except StopIteration:
+                    break
+                except Exception as exc:
+                    print(f"[TTS_SENTENCES] event=sentence_failed index={played} of={len(sentences)} error={_bounded_tts_error(exc)}", flush=True)
+                    if played == 0:
+                        return False  # nothing was heard yet: try the whole reply the usual way
+                    break  # part was already heard: do not start over, just end the speech
+                if self.stop_event.is_set():
+                    break
+                if played == 0:
+                    self.playbackStarted.emit(self._started_payload(result, sentences=len(sentences)))
+                voice_id = result.voice_id
+                playback_ms += self._play(result)
+                played += 1
+                if self.stop_event.is_set():
+                    break
+        finally:
+            stream.close()  # gives up the sentence that was being synthesised ahead
+        print(f"[TTS_SENTENCES] event=finished played={played} of={len(sentences)} stopped={str(self.stop_event.is_set()).lower()}", flush=True)
+        if played == 0:
+            self.finished.emit(_json_payload({"stopped": True}))
+        else:
+            self.finished.emit(_json_payload({"playback_ms": int(playback_ms), "voice_id": voice_id, "sentences_played": played}))
+        return True
+
+    def _play(self, result: Any) -> float:
+        try:
+            return self.player(
+                result.audio_path,
+                self.stop_event.is_set,
+                on_playback_event=self._on_playback_event,
+                allow_winsound_fallback=not self.require_interruptible,
+            )
+        except TypeError:
+            # A custom/test player double that doesn't know about the
+            # new diagnostics hook -- fall back to the original 2-arg
+            # call so no existing test fake needs updating.
+            return self.player(result.audio_path, self.stop_event.is_set)
+
+    def _started_payload(self, result: Any, **extra: object) -> str:
+        return _json_payload(
                     {
+                        **extra,
                         "provider": result.provider,
                         "voice_id": result.voice_id,
                         "provider_voice": result.provider_voice,
@@ -263,22 +330,18 @@ class EchoTTSWorker(QObject):
                         "fallback_reason": result.fallback_reason,
                     }
                 )
-            )
-            try:
-                playback_ms = self.player(
-                    result.audio_path,
-                    self.stop_event.is_set,
-                    on_playback_event=self._on_playback_event,
-                    allow_winsound_fallback=not self.require_interruptible,
-                )
-            except TypeError:
-                # A custom/test player double that doesn't know about the
-                # new diagnostics hook -- fall back to the original 2-arg
-                # call so no existing test fake needs updating.
-                playback_ms = self.player(result.audio_path, self.stop_event.is_set)
-            self.finished.emit(_json_payload({"playback_ms": int(playback_ms), "voice_id": result.voice_id}))
-        except Exception as exc:
-            self.failed.emit(_bounded_tts_error(exc))
+
+    def _speak_whole(self) -> None:
+        try:
+            result = self.tts_manager.speak_to_file(self.text, response_language=self.response_language)
+        except TypeError:
+            result = self.tts_manager.speak_to_file(self.text)
+        if self.stop_event.is_set():
+            self.finished.emit(_json_payload({"stopped": True}))
+            return
+        self.playbackStarted.emit(self._started_payload(result))
+        playback_ms = self._play(result)
+        self.finished.emit(_json_payload({"playback_ms": int(playback_ms), "voice_id": result.voice_id}))
 
 
 class EchoUIController(QObject):
