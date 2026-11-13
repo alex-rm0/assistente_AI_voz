@@ -147,18 +147,25 @@ def question_goal_anchor(instruction, english):
 
 
 def guard_selected_question(reply, instruction, language):
-    """Validate the selected gap, not a growing list of generic stock phrases.
+    """Reject known deviations, not every unrecognised way of asking a question.
 
-    A missed goal is not a reason for another model call or a forced question.
-    Keep the acknowledgement and leave space for the user instead.
+    The goal directs generation; its recognition patterns are not a semantic
+    whitelist. Uncertain wording is left intact, without another model call.
     """
     goal = selected_question_goal(instruction)
     if goal is None or "?" not in reply:
         return reply
     sentences = re.findall(r"[^.!?]+[.!?]?", reply)
     questions = [part for part in sentences if part.endswith("?")]
-    if len(questions) == 1 and re.search(_GAPS[goal["gap"]][1], normalize(questions[0])):
-        return reply
+    if len(questions) == 1:
+        question = normalize(questions[0].strip())
+        generic = (remove_repeated_service_question("OK. " + question, [], suppress_generic=True) == "OK."
+                   or re.match(r"^(?:how (?:has|was|is) your (?:day|week)\b|"
+                               r"what would you like to (?:talk|chat) about\b)", question))
+        repeated_aspect = goal["gap"] == "origin" and re.search(_GAPS["appeal"][1], question)
+        suggested_circumstances = re.match(r"^do you find\b", question) and re.search(r"\bafter a long day\b", question)
+        if not (generic or repeated_aspect or suggested_circumstances):
+            return reply
     acknowledgement = " ".join(part.strip() for part in sentences if not part.endswith("?")).strip()
     return acknowledgement or ("Of course." if language == "en-GB" else "Claro.")
 

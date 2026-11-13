@@ -411,3 +411,35 @@ def test_blocked_reply_still_respects_remember_false(tmp_path):
     engine._complete_turn("Don't ask about painting.", "Noted, sir.", "RESPONSE_COMPOSER", remember=False)
     assert engine._last_response_blocked
     assert engine.memory.load() == before
+
+
+@pytest.mark.parametrize("language,gap,topic,reply", [
+    ("pt-PT", "perspective", "projeto Atlas", "Como vês o futuro do projeto Atlas?"),
+    ("en-GB", "perspective", "projeto Atlas", "What kind of management system do you envision for the regattas with Atlas?"),
+    ("en-GB", "origin", "pintar aguarelas", "Where did you first learn to paint watercolours?"),
+    ("en-GB", "origin", "painting", "When did you first pick up a brush?"),
+    ("en-GB", "appeal", "painting", "Which part of painting appeals to you most?"),
+    ("en-GB", "appeal", "pintar aguarelas", "Do you find watercolours difficult to control?"),
+    ("pt-PT", "appeal", "pintar aguarelas", "Há alguma coisa nas aguarelas que te surpreenda?"),
+])
+def test_relevant_question_is_not_rejected_for_unrecognized_wording(language, gap, topic, reply):
+    import json
+    from assistant.response_composer import ComposerRequest, ResponseComposer
+    instruction = "CONTEXTUAL_CURIOSITY:\nQUESTION_GOAL:" + json.dumps(
+        dict(source="PERSONAL_MODEL", source_id="1", topic=topic, gap=gap))
+    calls = []
+    def chat(*a, **kw):
+        calls.append(kw)
+        return reply
+    result = ResponseComposer(SimpleNamespace(chat=chat)).compose(ComposerRequest(
+        intent="conversation", user_message="Quero conversar um pouco.",
+        question_discipline_instruction=instruction, response_language=language))
+    assert result == reply
+    assert len(calls) == 1
+
+
+def test_relaxed_question_guard_still_enforces_one_question():
+    from assistant.conversation_guidance import guard_selected_question
+    instruction = 'CONTEXTUAL_CURIOSITY:\nQUESTION_GOAL:{"source":"PERSONAL_MODEL","topic":"painting","gap":"appeal"}'
+    reply = "Of course. What draws you to painting? Where did you learn?"
+    assert guard_selected_question(reply, instruction, "en-GB") == "Of course."
