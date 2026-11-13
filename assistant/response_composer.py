@@ -95,6 +95,9 @@ def _closing_line(request: ComposerRequest, *, english: bool) -> str:
     # user message (7/9 real replies still ended with a question). When it
     # applies, that invitation is replaced by a short note in the same
     # position; the language anchor (_with_language_anchor) stays last.
+    if request.question_discipline_instruction.startswith("CONTEXTUAL_CURIOSITY:"):
+        return ("(You may ask one short question about this topic; don't force it.)" if english else
+                "(Podes fazer uma pergunta curta sobre este assunto; não a forces.)")
     if request.question_discipline_instruction.strip():
         if english:
             return "(Answer without a follow-up question unless one is needed.)"

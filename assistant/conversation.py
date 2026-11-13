@@ -126,7 +126,7 @@ from assistant.personal_assistant import (
     generate_task_summary,
 )
 from assistant.personal_model import PersonalModel, infer_category
-from assistant.conversation_guidance import grounded_guidance, is_open_invitation, remove_repeated_service_question, unsupported_plan_claim, social_wellbeing_reply
+from assistant.conversation_guidance import question_discipline_guidance, is_open_invitation, remove_repeated_service_question, unsupported_plan_claim, social_wellbeing_reply
 from assistant.presence_decision import (
     REASON_VAGUE_ACTION_REFERENCE,
     PersonalCandidate,
@@ -7217,25 +7217,14 @@ class AssistantEngine:
         if decision.question_needed:
             self._log_presence_active(source, question_needed=True, applied=False, reason="deterministic_required_question")
             return ""
-        self._log_presence_active(source, question_needed=False, applied=True, reason="")
-        guidance = ""
-        sources = []
-        if self.presence.can_store_memory() and self.presence.can_make_suggestions():
-            try:
-                guidance, sources = grounded_guidance(user_message, self._recent_conversation_history(user_message), self.long_term_memory, self.personal_model)
-                if self._turn_trace is not None and sources:
-                    self._turn_trace["conversation_evidence_sources"] = sources
-            except Exception:
-                guidance = "Do not invent personal plans or preferences when no verified topic is available."
-        instruction = localize("composer.question_discipline.suppress_optional_followup", self.response_language)
-        instruction += (
-            "\nVary the phrasing and react to the person; do not repeat a stock line. "
-            "If recent assistant turns already asked questions, acknowledge or respond without another optional interview question. "
-            "Do not ask the user to explain an improvement they just said they cannot explain."
-        )
-        if guidance and sources:
-            instruction += "\nFor this explicit invitation only, one grounded, relevant conversational question is allowed; never a generic service question."
-        return instruction + ("\n\n" + guidance if guidance else "")
+        instruction, sources, optional_allowed = question_discipline_guidance(self, user_message)
+        if self._turn_trace is not None:
+            self._turn_trace["presence_question_discipline_applied"] = not optional_allowed
+            self._turn_trace["presence_optional_question_allowed"] = optional_allowed
+            self._turn_trace["conversation_evidence_sources"] = sources
+        self._log_presence_active(source, question_needed=False, applied=True,
+                                  reason="contextual_curiosity" if optional_allowed else "")
+        return instruction
 
     @staticmethod
     def _log_presence_active(source: str, *, question_needed: bool | None, applied: bool, reason: str) -> None:
@@ -7821,6 +7810,7 @@ class AssistantEngine:
             "presence_continuity": self._turn_trace.get("presence_continuity") or "",
             "presence_initiative": self._turn_trace.get("presence_initiative") or "",
             "presence_question_needed": self._turn_trace.get("presence_question_needed"),
+            "presence_optional_question_allowed": self._turn_trace.get("presence_optional_question_allowed"),
             "presence_tone": self._turn_trace.get("presence_tone") or "",
             "presence_address_mode": self._turn_trace.get("presence_address_mode") or "",
             "presence_personal_candidates_count": int(self._turn_trace.get("presence_personal_candidates_count") or 0),
