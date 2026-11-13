@@ -379,3 +379,35 @@ def test_selected_goal_does_not_force_a_question_or_change_other_paths():
 def test_malformed_goal_is_not_an_executable_instruction(payload):
     from assistant.conversation_guidance import selected_question_goal
     assert selected_question_goal("CONTEXTUAL_CURIOSITY:\nQUESTION_GOAL:" + payload) is None
+
+
+@pytest.mark.parametrize("language,decline,raw", [
+    ("en-GB", "I don't want to talk about painting today.", "Noted, sir. I'll focus on other topics."),
+    ("pt-PT", "Não me apetece falar de pintura hoje.", "Guardei essa informação."),
+])
+def test_output_guard_preserves_user_refusal_and_only_sanitized_reply(tmp_path, language, decline, raw):
+    from assistant.personal_model import PersonalModel
+    engine, local = build(tmp_path, language)
+    engine.personal_model = PersonalModel(tmp_path / "personal")
+    engine.response_composer.personal_model = engine.personal_model
+    engine.respond("lembra-te que gosto de pintar aguarelas")
+    local.replies = [raw, "What draws you to painting watercolours?"]
+    final = engine.respond(decline)
+    assert engine._last_response_blocked
+    history = engine.memory.load()
+    assert history[-2:] == [{"role": "user", "content": decline}, {"role": "assistant", "content": final}]
+    assert all(item["content"] != raw for item in history if item["role"] == "assistant")
+    followup = engine.respond("Quero só conversar.")
+    assert "?" not in followup
+    assert "painting" not in followup.lower()
+    assert "DECLINED_TOPIC:" in local.calls[-1]["messages"][0]["content"]
+    assert len(local.calls) == 2  # one call per conversational turn, no regeneration
+    assert len(engine.personal_model.list_entries()) == 1  # only the explicit save
+
+
+def test_blocked_reply_still_respects_remember_false(tmp_path):
+    engine, _ = build(tmp_path)
+    before = engine.memory.load()
+    engine._complete_turn("Don't ask about painting.", "Noted, sir.", "RESPONSE_COMPOSER", remember=False)
+    assert engine._last_response_blocked
+    assert engine.memory.load() == before

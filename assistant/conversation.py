@@ -6822,7 +6822,7 @@ class AssistantEngine:
                 self._work_session.export_focus = ("summary", "current")
         if selected_path == "TEXT_SUMMARIZATION" and not self._last_response_blocked:
             self._work_session.prepared_output = {"content": final_response, "title": localize("artifact.summary", self.response_language)}
-        if remember and not self._last_response_blocked:
+        if remember:
             self._remember_pair(user_message, final_response)
         self._last_selected_path = selected_path or source
         self._end_turn_trace(
