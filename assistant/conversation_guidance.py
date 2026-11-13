@@ -12,6 +12,49 @@ from assistant.response_language import localize
 _DECLINE = r"nao quero falar|prefiro nao falar|nao me apetece falar|don't want to talk|do not want to talk|leave .{0,40} aside|not now"
 
 
+def _topic_terms(text):
+    stop = {"quero", "falar", "sobre", "hoje", "agora", "prefiro", "apetece", "please",
+            "want", "talk", "about", "today", "with", "that", "isso", "podemos", "don't"}
+    return {word for word in re.findall(r"\w+", normalize(text)) if len(word) > 3 and word not in stop}
+
+
+def declined_topic_constraint(message, history):
+    """A refusal in the current conversation is not a permanent memory edit.
+
+    A general invitation to chat is not consent to restart the interview.
+    Only an explicit reopening of that subject clears this constraint.
+    """
+    declined = ""
+    for item in [*history, {"role": "user", "content": message}]:
+        if item.get("role") != "user":
+            continue
+        said = str(item.get("content", ""))
+        text = normalize(said)
+        if re.search(_DECLINE, text):
+            declined = said
+        elif declined and re.search(r"(?:quero|podemos|vamos) falar|let's talk|we can talk|want to talk", text):
+            if _topic_terms(said) & _topic_terms(declined) or re.search(r"\b(?:disso|isso|that)\b", text):
+                declined = ""
+    if not declined:
+        return ""
+    return ("DECLINED_TOPIC:" + json.dumps(declined, ensure_ascii=False) +
+            "\nThis is the user's refusal, not a memory to discuss. Do not reintroduce it from the profile, "
+            "memory or earlier replies. A generic invitation to chat does not reopen it. "
+            "Do not replace the refused topic with another probing question. Follow a new concrete "
+            "subject introduced by the user; otherwise a short acknowledgement without a question is enough.")
+
+
+def guard_declined_curiosity(reply, message, history, instruction, language):
+    """Fail closed only for optional interviewing, never task-required questions."""
+    constraint = declined_topic_constraint(message, history)
+    if not constraint and "DECLINED_TOPIC:" not in instruction:
+        return reply
+    optional = is_open_invitation(message) or (re.search(_DECLINE, normalize(message)) and "?" not in message)
+    if optional and "?" in reply:
+        return "Of course. We can just chat." if language == "en-GB" else "Claro. Podemos só conversar."
+    return reply
+
+
 def _question_budget(history):
     assistants = [item.get("content", "") for item in history if item.get("role") == "assistant"]
     return sum("?" in text for text in assistants[-2:]) < 2
@@ -127,7 +170,7 @@ def grounded_guidance(message, history, memory, personal_model):
                                           if m.get("role") == "assistant" and "?" in m.get("content", "")))
     evidence = []
     selected_goal = None
-    declined = any(re.search(_DECLINE, normalize(m.get("content", ""))) for m in history[-6:] if m.get("role") == "user")
+    declined = bool(declined_topic_constraint(message, history))
     if not leisure and not share and not declined:
         pending = getattr(memory, "_pending_tasks", None)
         if callable(pending):
@@ -174,12 +217,17 @@ def question_discipline_guidance(engine, message):
     evidence_rule = ("Do not invent a shared past, an elapsed gap, unobserved bodily states or consequences of what was said. "
                      "Do not infer hunger from exercise or tiredness. A question must not assume an unverified event or feeling.")
     history = engine._recent_conversation_history(message)
+    refusal_history = []
+    if engine.presence.can_store_memory():
+        refusal_history = engine.memory.load()[engine._conversation_segment_start:]
+    refusal = declined_topic_constraint(message, refusal_history)
     session = engine._work_session
     busy = (session.active_task is not None or session.writing_context is not None
             or session.document_context is not None or engine.agent.has_pending_confirmation())
     eligible = (engine.presence.can_make_suggestions() and not busy and _question_budget(history)
                 and (is_open_invitation(message) or _personal_share(message))
-                and not re.search(_DECLINE, normalize(message)))
+                and not re.search(_DECLINE, normalize(message))
+                and not (refusal and is_open_invitation(message)))
     guidance, sources = "", []
     if eligible:
         try:
@@ -197,7 +245,8 @@ def question_discipline_guidance(engine, message):
     instruction = localize("composer.question_discipline.suppress_optional_followup", engine.response_language)
     return (instruction + "\nVary the phrasing and react to the person; do not repeat a stock line. "
             "If recent assistant turns already asked questions, acknowledge or respond without another optional interview question. "
-            "Do not ask the user to explain an improvement they just said they cannot explain. " + evidence_rule), [], False
+            "Do not ask the user to explain an improvement they just said they cannot explain. " + evidence_rule
+            + ("\n" + refusal if refusal else "")), [], False
 
 
 def unsupported_plan_claim(response, user_messages=()):

@@ -234,3 +234,62 @@ def test_selected_goal_reaches_final_prompt_in_both_languages(tmp_path):
         tail = payload[-1]["content"]
         assert "don't force it" not in tail and "não a forces" not in tail
         assert ("selected" in tail if language == "en-GB" else "selecionad" in tail)
+
+
+@pytest.mark.parametrize("language,decline,bad_reply", [
+    ("en-GB", "I don't want to talk about painting today.", "What draws you to painting watercolours?"),
+    ("pt-PT", "Não me apetece falar de pintura hoje.", "O que te atrai nas aguarelas?"),
+])
+def test_decline_survives_intervening_turns_and_reaches_composer(tmp_path, language, decline, bad_reply):
+    from assistant.response_composer import ComposerRequest
+    engine, local = build(tmp_path, language)
+    engine.memory.append_pair(decline, "Understood.")
+    for text in ("Obrigado.", "Certo.", "Está bem.", "Sim."):
+        engine.memory.append_pair(text, "Understood.")
+    instruction = engine._presence_question_discipline_instruction("Quero só conversar.", "GENERAL_CONVERSATION")
+    assert "DECLINED_TOPIC:" in instruction
+    assert decline in instruction
+    local.replies = [bad_reply]
+    reply = engine.response_composer.compose(ComposerRequest(intent="conversation", user_message="Quero só conversar.",
+        history=engine._recent_conversation_history(), response_language=language,
+        question_discipline_instruction=instruction))
+    assert "?" not in reply
+    assert len(local.calls) == 1
+
+
+def test_generic_invitation_does_not_reopen_declined_topic():
+    from assistant.response_composer import ComposerRequest, ResponseComposer
+    calls = []
+    def chat(*args, **kwargs):
+        calls.append(kwargs)
+        return "You like painting. What draws you to it?"
+    history = [{"role": "user", "content": "Não me apetece falar de pintura hoje."}]
+    result = ResponseComposer(SimpleNamespace(chat=chat)).compose(ComposerRequest(
+        intent="conversation", user_message="Quero só conversar.", history=history, response_language="en-GB"))
+    assert "?" not in result and "painting" not in result.lower()
+    assert "DECLINED_TOPIC:" in calls[0]["system_prompt"]
+
+
+def test_user_can_explicitly_reopen_topic_without_a_permanent_ban():
+    from assistant.conversation_guidance import declined_topic_constraint
+    history = [{"role": "user", "content": "Não quero falar de pintura hoje."},
+               {"role": "user", "content": "Agora podemos falar de pintura."}]
+    assert declined_topic_constraint("Quero só conversar.", history) == ""
+    assert declined_topic_constraint("Quero só conversar.", []) == ""
+
+
+def test_decline_does_not_block_an_explicit_new_subject_or_required_question():
+    from assistant.response_composer import ComposerRequest, ResponseComposer
+    reply = "When is the exam?"
+    history = [{"role": "user", "content": "I don't want to talk about painting."}]
+    assert ResponseComposer(SimpleNamespace(chat=lambda *a, **kw: reply)).compose(ComposerRequest(
+        intent="conversation", user_message="Help me prepare for an exam.",
+        history=history, response_language="en-GB")) == reply
+
+
+def test_clear_segment_does_not_inherit_decline(tmp_path):
+    engine, _ = build(tmp_path)
+    engine.memory.append_pair("I don't want to talk about painting.", "Understood.")
+    engine._conversation_segment_start = len(engine.memory.load())
+    instruction = engine._presence_question_discipline_instruction("just chat", "GENERAL_CONVERSATION")
+    assert "DECLINED_TOPIC:" not in instruction

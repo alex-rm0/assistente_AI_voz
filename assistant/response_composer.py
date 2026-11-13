@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 from assistant.core_profile import about_alexandre_section, load_core_profile
+from assistant.conversation_guidance import declined_topic_constraint, guard_declined_curiosity
 from assistant.event_grounding import current_event
 from assistant.personal_facts import missing_personal_fact_reply
 from assistant.personal_memory_commands import guard_memory_claim, relevant_personal_request
@@ -223,6 +224,11 @@ class ResponseComposer:
 
         event = current_event(request.intent, request.user_message, request.history)
         system_prompt = _system_prompt_for(request)
+        conversational = request.intent in {"conversation", "general_conversation", "conversa_normal", "social"}
+        if conversational:
+            refusal = declined_topic_constraint(request.user_message, request.history)
+            if refusal and "DECLINED_TOPIC:" not in system_prompt:
+                system_prompt += "\n\n" + refusal
         if event is not None:
             system_prompt += "\n\n" + event.instruction(request.response_language)
 
@@ -257,6 +263,9 @@ class ResponseComposer:
 
         if event is not None:
             reply = event.guard(reply, request.response_language)
+        if conversational:
+            reply = guard_declined_curiosity(reply, request.user_message, request.history,
+                                             request.question_discipline_instruction, request.response_language)
         return guard_memory_claim(reply, request.response_language) if request.intent in {"conversation", "general_conversation", "social"} else reply
 
     def regenerate(
