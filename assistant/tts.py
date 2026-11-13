@@ -87,6 +87,22 @@ class VoiceCommandResult:
     needs_clarification: bool = False
 
 
+class PendingSynthesis:
+    """One sentence being synthesised. finish() waits for it and returns the
+    result; cancel() gives it up (the caller stopped speaking)."""
+
+    def __init__(self, finish: Any, cancel: Any | None = None) -> None:
+        self._finish = finish
+        self._cancel = cancel
+
+    def finish(self) -> "TTSResult":
+        return self._finish()
+
+    def cancel(self) -> None:
+        if self._cancel is not None:
+            self._cancel()
+
+
 class TTSProvider(Protocol):
     name: str
 
@@ -712,6 +728,78 @@ class PocketTTSLocalProvider:
             provider_voice=str(payload.get("predefined_voice") or predefined_voice or ""),
         )
 
+    def begin_synthesis(self, text: str, voice: VoiceSpec) -> PendingSynthesis:
+        """Start synthesising `text` and return without waiting for it.
+
+        The persistent worker is a separate process, so it can work on the
+        next sentence while this process plays the current one; no thread is
+        needed here. Without the persistent worker there is nothing to work
+        ahead with, and the synthesis simply happens in finish()."""
+        if not self._use_persistent_server:
+            return PendingSynthesis(lambda: self.synthesize(text, voice))
+        clean_text = str(text or "").strip()
+        if not clean_text:
+            raise TTSError("Não há texto para falar.")
+        options = dict(voice.synthesis_options or {})
+        predefined_voice = str(options.get("predefined_voice") or "").strip()
+        reference_path: Path | None = None
+        if not predefined_voice:
+            reference_path = _resolve_reference_audio_path(voice.reference_audio_path)
+            if reference_path is None or not reference_path.exists():
+                raise TTSError("A referência de voz Pocket TTS não está disponível.")
+        if not self.is_available():
+            raise TTSError("Pocket TTS não está instalado neste ambiente.")
+        if self._server_failed:
+            raise TTSError(self._last_error or "pocket_tts_server_unavailable")
+
+        started = self.clock()
+        output = Path(tempfile.NamedTemporaryFile(prefix="echo_pocket_tts_", suffix=".wav", delete=False).name)
+        output.unlink(missing_ok=True)
+
+        def failed(exc: Exception) -> TTSError:
+            output.unlink(missing_ok=True)
+            self._last_error = sanitize_tts_error(exc)
+            self._server_failed = True
+            return TTSError(f"Não consegui sintetizar áudio com Pocket TTS: {self._last_error}")
+
+        try:
+            server = self._server_process()
+            with self._lock:
+                self._request_counter += 1
+                request_id = f"pocket-tts-{self._request_counter}"
+            server.send_request(
+                request_id=request_id, text=clean_text, reference_path=reference_path, output=output,
+                options=options, predefined_voice=predefined_voice,
+            )
+        except Exception as exc:
+            raise failed(exc) from exc
+
+        def finish() -> TTSResult:
+            try:
+                payload = server.wait_result(request_id=request_id, output=output, timeout_seconds=self.synthesis_timeout_seconds)
+            except Exception as exc:
+                raise failed(exc) from exc
+            return TTSResult(
+                audio_path=output,
+                provider=self.name,
+                voice_id=voice.voice_id,
+                language=voice.language,
+                synthesis_ms=float(payload.get("synthesis_ms") or ((self.clock() - started) * 1000.0)),
+                text_chars=len(clean_text),
+                model=str(payload.get("model") or self.model_name),
+                device=str(payload.get("device") or "cpu"),
+                model_load_ms=float(payload.get("model_load_ms") or 0.0),
+                worker_launch_ms=float(payload.get("worker_launch_ms") or self._worker_launch_ms),
+                reference_prepare_ms=float(payload.get("reference_prepare_ms") or 0.0),
+                first_audio_ms=float(payload.get("first_audio_ms") or payload.get("synthesis_ms") or 0.0),
+                audio_duration_ms=float(payload.get("audio_duration_ms") or 0.0),
+                reference_used=bool(reference_path),
+                reference_cache_hit=bool(payload.get("reference_cache_hit")),
+                provider_voice=str(payload.get("predefined_voice") or predefined_voice or ""),
+            )
+
+        return PendingSynthesis(finish, lambda: server.discard(request_id, output))
+
     def _profile(self, voice_id: str, locale: str) -> VoiceSpec:
         language = _language_from_locale(locale)
         if locale != ENGLISH_GB:
@@ -996,6 +1084,31 @@ class LocalTTSProvider:
             "voices": [voice_to_diagnostic(voice) for voice in voices],
         }
 
+    def begin_synthesis(self, text: str, voice: VoiceSpec) -> PendingSynthesis:
+        """Start a sentence ahead when the voice's own provider can; otherwise the
+        synthesis happens in finish(). Any failure goes through synthesize(),
+        which reports it and tries the other providers as it always has."""
+        provider_name = str(voice.provider or "").strip()
+        for provider in self.providers:
+            if getattr(provider, "name", "") != provider_name:
+                continue
+            begin = getattr(provider, "begin_synthesis", None)
+            if not callable(begin):
+                break
+            try:
+                pending = begin(text, voice)
+            except Exception:
+                break
+
+            def finish(pending: PendingSynthesis = pending) -> TTSResult:
+                try:
+                    return pending.finish()
+                except Exception:
+                    return self.synthesize(text, voice)
+
+            return PendingSynthesis(finish, pending.cancel)
+        return PendingSynthesis(lambda: self.synthesize(text, voice))
+
     def synthesize(self, text: str, voice: VoiceSpec) -> TTSResult:
         provider_name = str(voice.provider or "").strip()
         first_error = ""
@@ -1204,6 +1317,9 @@ class _PocketTTSServerProcess:
         # Set by close(), which may run from another thread while start()
         # is still waiting for "ready" (app shutdown during the prewarm).
         self.closed = False
+        # Requests whose result nobody will collect (speech stopped while a
+        # sentence was in flight): request id -> the file to delete when it arrives.
+        self._discarded: dict[str, Path] = {}
 
     def start(self) -> dict[str, Any]:
         _debug_tts_trace("pocket_tts_server_start")
@@ -1249,6 +1365,24 @@ class _PocketTTSServerProcess:
         timeout_seconds: float,
         predefined_voice: str = "",
     ) -> dict[str, Any]:
+        self.send_request(
+            request_id=request_id, text=text, reference_path=reference_path, output=output,
+            options=options, predefined_voice=predefined_voice,
+        )
+        return self.wait_result(request_id=request_id, output=output, timeout_seconds=timeout_seconds)
+
+    def send_request(
+        self,
+        *,
+        request_id: str,
+        text: str,
+        reference_path: Path | None,
+        output: Path,
+        options: dict[str, Any],
+        predefined_voice: str = "",
+    ) -> None:
+        """Hand one synthesis to the worker process and return at once. The
+        worker handles requests in order; collect the result with wait_result()."""
         if not self.is_alive():
             raise TTSError("pocket_tts_server_not_running")
         request = {
@@ -1269,9 +1403,18 @@ class _PocketTTSServerProcess:
             raise TTSError("pocket_tts_server_stdin_unavailable")
         stdin.write(json.dumps(request, ensure_ascii=False) + "\n")
         stdin.flush()
+
+    def discard(self, request_id: str, output: Path) -> None:
+        """Nobody will collect this request's result: delete its audio when it arrives."""
+        self._discarded[request_id] = output
+
+    def wait_result(self, *, request_id: str, output: Path, timeout_seconds: float) -> dict[str, Any]:
         while True:
             payload = self._next_payload(timeout_seconds=timeout_seconds)
             if str(payload.get("id") or "") and payload.get("id") != request_id:
+                abandoned = self._discarded.pop(str(payload.get("id")), None)
+                if abandoned is not None:
+                    abandoned.unlink(missing_ok=True)
                 continue
             if payload.get("ok") is not True:
                 raise TTSError(str(payload.get("error") or "pocket_tts_synthesis_failed"))
@@ -1635,6 +1778,46 @@ class TTSManager:
             reference_cache_hit=result.reference_cache_hit,
             provider_voice=result.provider_voice,
         )
+
+    def speak_sentences(self, sentences: list[str], *, response_language: str = ""):
+        """Synthesise sentences in order, yielding each result as soon as it is ready.
+
+        Before a result is handed over, the next sentence has already been
+        started when the provider can work ahead (Pocket's worker process), so
+        it is being synthesised while the caller plays the current one. Closing
+        the generator early (STOP, barge-in) gives up the sentence in flight.
+        An error in a sentence is raised when that sentence is reached."""
+        texts = [str(sentence).strip() for sentence in sentences if str(sentence or "").strip()]
+        if not texts:
+            return
+        language = normalize_response_language(response_language) or self._response_language()
+        voice, fallback_used, fallback_reason = self._resolved_voice(response_language=language)
+        if voice is None or not voice.available:
+            if language == PORTUGUESE_PT:
+                raise TTSError("A voz portuguesa ainda não está disponível.")
+            raise TTSError("Não há nenhuma voz TTS local disponível.")
+        if not voice.synthesizable:
+            raise TTSError("A voz TTS selecionada não está disponível para reprodução local.")
+        begin = getattr(self.provider, "begin_synthesis", None)
+
+        def start(sentence: str) -> PendingSynthesis:
+            if callable(begin):
+                return begin(sentence, voice)
+            return PendingSynthesis(lambda: self.provider.synthesize(sentence, voice))
+
+        pending: PendingSynthesis | None = start(texts[0])
+        try:
+            for index in range(len(texts)):
+                result = pending.finish()
+                pending = start(texts[index + 1]) if index + 1 < len(texts) else None
+                yield replace(
+                    result,
+                    fallback_used=bool(fallback_used or result.fallback_used),
+                    fallback_reason=fallback_reason or result.fallback_reason,
+                )
+        finally:
+            if pending is not None:
+                pending.cancel()
 
     def stop(self) -> None:
         self.provider.stop()
