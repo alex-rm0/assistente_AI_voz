@@ -96,6 +96,9 @@ def _closing_line(request: ComposerRequest, *, english: bool) -> str:
     # applies, that invitation is replaced by a short note in the same
     # position; the language anchor (_with_language_anchor) stays last.
     if request.question_discipline_instruction.startswith("CONTEXTUAL_CURIOSITY:"):
+        if "\nQUESTION_GOAL:" in request.question_discipline_instruction:
+            return ("(Ask one natural question about the selected unknown aspect, not a generic invitation.)" if english else
+                    "(Faz uma pergunta natural sobre o aspeto desconhecido selecionado, não um convite genérico.)")
         return ("(You may ask one short question about this topic; don't force it.)" if english else
                 "(Podes fazer uma pergunta curta sobre este assunto; não a forces.)")
     if request.question_discipline_instruction.strip():

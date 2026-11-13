@@ -146,3 +146,91 @@ def test_declined_topic_is_not_retrieved_again():
     instruction, sources = grounded_guidance("just chat", history, None, model)
     assert sources == []
     assert "Working on the Echo project" not in instruction
+
+
+def preference(text="gosto de pintar aguarelas", **kwargs):
+    return SimpleNamespace(id=1, category="preferencias", confidence=100, status="confirmado",
+                           source="user_confirmed", description=text, **kwargs)
+
+
+def goal_from(instruction):
+    import json
+    return json.loads(instruction.split("\nQUESTION_GOAL:", 1)[1])
+
+
+@pytest.mark.parametrize("text,topic", [
+    ("gosto de pintar aguarelas", "pintar aguarelas"),
+    ("I enjoy cooking", "cooking"),
+    ("gosto de caminhar na natureza", "caminhar na natureza"),
+])
+def test_known_interest_selects_topic_and_unknown_aspect(text, topic):
+    fact = preference(text)
+    model = SimpleNamespace(search_personal_model=lambda *a, **kw: [fact])
+    instruction, _ = grounded_guidance("Quero conversar um pouco.", [], None, model)
+    goal = goal_from(instruction)
+    assert goal["topic"] == topic
+    assert goal["gap"] == "appeal"
+    assert goal["source_id"] == "1"
+    assert "liking is already known" in instruction
+    assert "Ask exactly one" in instruction
+
+
+@pytest.mark.parametrize("history", [
+    [{"role": "assistant", "content": "What draws you to painting?"}, {"role": "user", "content": "It calms me."}],
+    [{"role": "assistant", "content": "O que te atrai nas aguarelas?"}, {"role": "user", "content": "A liberdade."}],
+])
+def test_recent_question_is_not_selected_again(history):
+    fact = preference()
+    model = SimpleNamespace(search_personal_model=lambda *a, **kw: [fact])
+    goal = goal_from(grounded_guidance("Quero conversar um pouco.", history, None, model)[0])
+    assert goal["gap"] == "origin"
+
+
+def test_saved_reason_is_not_treated_as_a_gap():
+    fact = preference("gosto de pintar aguarelas porque me acalma")
+    model = SimpleNamespace(search_personal_model=lambda *a, **kw: [fact])
+    goal = goal_from(grounded_guidance("Quero conversar um pouco.", [], None, model)[0])
+    assert goal["topic"] == "pintar aguarelas"
+    assert goal["gap"] == "origin"
+
+
+def test_related_fact_already_answers_the_gap():
+    fact = preference()
+    reason = SimpleNamespace(id=2, category="preferencias", confidence=100, status="confirmado",
+                             source="user_explicit", description="Pintar aguarelas ajuda-me a relaxar.")
+    model = SimpleNamespace(search_personal_model=lambda *a, **kw: [fact, reason])
+    assert goal_from(grounded_guidance("Quero conversar um pouco.", [], None, model)[0])["gap"] == "origin"
+
+
+def test_user_already_explained_reason_in_conversation():
+    fact = preference()
+    model = SimpleNamespace(search_personal_model=lambda *a, **kw: [fact])
+    history = [{"role": "user", "content": "Pintar aguarelas ajuda-me a relaxar."},
+               {"role": "assistant", "content": "Percebo."}]
+    assert goal_from(grounded_guidance("Quero conversar um pouco.", history, None, model)[0])["gap"] == "origin"
+
+
+def test_no_goal_reasks_known_aspects_or_assumes_activity_today():
+    fact = preference("gosto de pintar aguarelas porque me acalma; comecei em criança")
+    model = SimpleNamespace(search_personal_model=lambda *a, **kw: [fact])
+    instruction, _ = grounded_guidance("Quero conversar um pouco.", [], None, model)
+    assert "\nQUESTION_GOAL:" not in instruction
+
+
+def test_selected_goal_reaches_final_prompt_in_both_languages(tmp_path):
+    from assistant.personal_model import PersonalModel
+    from assistant.response_composer import ComposerRequest
+    for language in ("en-GB", "pt-PT"):
+        engine, local = build(tmp_path / language, language)
+        model = engine.personal_model = PersonalModel(tmp_path / language / "personal")
+        engine.response_composer.personal_model = model
+        model.add_or_update_entry("preferencias", "painting", "gosto de pintar aguarelas",
+                                  source="user_confirmed", status="confirmado")
+        instruction = engine._presence_question_discipline_instruction("Quero conversar um pouco.", "GENERAL_CONVERSATION")
+        engine.response_composer.compose(ComposerRequest(intent="conversation", user_message="Quero conversar um pouco.",
+            response_language=language, question_discipline_instruction=instruction))
+        payload = local.calls[-1]["messages"]
+        assert "\nQUESTION_GOAL:" in payload[0]["content"]
+        tail = payload[-1]["content"]
+        assert "don't force it" not in tail and "não a forces" not in tail
+        assert ("selected" in tail if language == "en-GB" else "selecionad" in tail)
