@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 
 from assistant.agent import Agent, AgentContext, system_state_tool_intent
 from assistant.turn_input import TurnInput, respond_to_turn
-from assistant.personal_memory_commands import MemoryConsent, guard_memory_claim, handle_personal_memory
+from assistant.personal_memory_commands import MemoryConsent, guard_memory_claim, handle_personal_memory, recall_project_facts
 from assistant.action_claims import detect_ungrounded_workspace_operation_claim as _detect_ungrounded_workspace_operation_claim, unsupported_send_claim, send_not_executed_response, unsupported_draft_edit_claim
 from assistant.artifact_export import export_kind, presentation_to_text
 from assistant.writing_corrections import try_recipient_correction, extract_contextual_writing_recipient as _extract_contextual_writing_recipient
@@ -8414,6 +8414,8 @@ class AssistantEngine:
         return retrieval.final_answer
 
     def _try_project_history_recall(self, user_message: str) -> str | None:
+        if (response := recall_project_facts(self, user_message)) is not None:
+            return response
         normalized = _normalize_text(user_message)
         if _looks_like_complete_text_summary_request(user_message):
             return None
