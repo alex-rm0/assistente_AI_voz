@@ -136,6 +136,9 @@ def recall_project_facts(engine, message: str) -> str | None:
                 f"Não tenho informação confirmada sobre o {project} para recordar.")
     # Import here: ResponseComposer itself uses the personal-memory helpers.
     from assistant.response_composer import ComposerRequest
+    from assistant.project_recall_fidelity import build_contract
+
+    contract = build_contract(project, records)
 
     instruction = (
         "This is recall of what Alexandre told you about a project, not a general-knowledge question. "
@@ -156,9 +159,12 @@ def recall_project_facts(engine, message: str) -> str | None:
         "Não negues factos disponíveis nem inventes detalhes, conclusão, datas ou decisões. "
         "Não uses respostas antigas do assistente como prova. Não listes campos técnicos nem copies os registos literalmente."
     )
-    return engine.response_composer.compose(ComposerRequest(intent="PROJECT_MEMORY_RECALL", user_message=message,
-        context=json.dumps(dict(project=project, retrieved_records=records), ensure_ascii=False), history=[],
+    reply = engine.response_composer.compose(ComposerRequest(intent="PROJECT_MEMORY_RECALL", user_message=message,
+        context=json.dumps(dict(project=project, retrieved_records=records, protected_facts=contract.context()), ensure_ascii=False), history=[],
         intent_instruction=instruction, response_language=engine.response_language))
+    reasons = contract.check(reply)
+    print(f"[PROJECT_RECALL_FIDELITY] status={'fallback' if reasons else 'accepted'} reasons={','.join(reasons)}")
+    return contract.fallback(engine.response_language) if reasons else reply
 
 
 def inventory_or_forget(engine, message: str, state: MemoryConsent) -> str | None:

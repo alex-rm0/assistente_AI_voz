@@ -178,3 +178,165 @@ def test_new_confirmed_fact_after_deletion_does_not_revive_old_sources(tmp_path)
     assert '"source": "CONVERSATION_HISTORY"' not in payload
     assert '"source": "PERSISTENT_MEMORY"' not in payload
     assert "PERSONAL_MODEL" in engine.get_last_turn_telemetry()["grounding_sources"]
+
+
+@pytest.mark.parametrize("language,bad", [
+    ("en-GB", "Atlas is an application for waterway management."),
+    ("en-GB", "Atlas manages sailing races; implementation has not started."),
+    ("en-GB", "Atlas manages rowing races; implementation has not started."),
+    ("en-GB", "Atlas is a water management application for managing regattas. The architecture is designed, but implementation hasn't started."),
+    ("en-GB", "Atlas manages regattas and you have finished implementation."),
+    ("pt-PT", "O Atlas gere rios e a implementacao ja terminou."),
+    ("pt-PT", "Ainda nao comecei a implementar o Atlas, uma aplicacao de regatas."),
+])
+def test_distorted_project_recall_uses_natural_grounded_fallback(tmp_path, language, bad):
+    engine, local, cloud = build(tmp_path, language, [bad])
+    save(engine)
+    engine.memory.append_pair(UPDATE, "Understood.")
+    result = engine.respond("O que ja te contei sobre o Atlas?")
+    assert result != bad
+    assert "regatta" in result.lower() if language == "en-GB" else "regatas" in result.lower()
+    assert "architecture" in result.lower() if language == "en-GB" else "arquitetura" in result.lower()
+    assert "?" not in result and "\n" not in result
+    assert FACT not in result and UPDATE not in result
+    assert not any(word in result for word in ("PERSONAL_MODEL", "confidence", "source=", "retrieved_records"))
+    trace = engine.get_last_turn_telemetry()
+    assert trace["llm_calls"] == 1 and cloud.calls == [] and len(local.calls) == 1
+
+
+@pytest.mark.parametrize("fact,update,bad,expected", [
+    ("O projeto Ponte e um portal de inscricoes em eventos. A responsavel e Carina, com C, nao Karina.",
+     "A validacao do projeto Ponte ainda nao terminou.",
+     "Ponte is an events portal run by Karina. Validation is complete.", "Carina"),
+    ("O projeto Farol serve para agendar consultas. A fase de testes nao terminou e a entrega foi adiada.",
+     "Ainda nao entreguei o Farol ao cliente.", "I have delivered Farol to the client.", "not"),
+    ("O projeto Delta e um inventario de equipamento. O orcamento e de 1250 euros e o prazo e 19 de junho.",
+     "No Delta, o orcamento ainda nao foi aprovado.",
+     "Delta has an approved budget of 1500 euros and a deadline of 20 June.", "1250"),
+    ("O projeto Lume comecou como catalogo de fotografias.",
+     "Mudei o objetivo do Lume: agora e um diario de viagens, nao um catalogo de fotografias.",
+     "Lume is a photographic catalogue.", "travel diary"),
+    ("O projeto Brisa e uma aplicacao de notas. Ainda nao defini o orcamento, a data de entrega nem a linguagem de programacao.",
+     "No Brisa, ainda estou a decidir por onde comecar.",
+     "Brisa has a budget of 500 euros and will be built in Python.", "not"),
+])
+def test_recall_contract_covers_names_negation_values_updates_and_unknowns(tmp_path, fact, update, bad, expected):
+    engine, local, _ = build(tmp_path, replies=[bad])
+    save(engine, fact)
+    engine.memory.append_pair(update, "Understood.")
+    project = fact.split()[2]
+    result = engine.respond(f"What did I tell you about project {project}?")
+    assert result != bad and expected in result
+    assert "?" not in result and "\n" not in result
+    assert "protected_facts" in local.calls[-1]["messages"][-1]["content"]
+
+
+@pytest.mark.parametrize("language,reply", [
+    ("pt-PT", "O Atlas gere regatas; a arquitetura esta desenhada, mas ainda nao comecaste a implementar."),
+    ("en-GB", "Atlas manages regattas; the architecture is designed, but implementation hasn't started."),
+])
+def test_faithful_natural_recall_is_preserved_not_rewritten_as_inventory(tmp_path, language, reply):
+    engine, _, _ = build(tmp_path, language, [reply])
+    save(engine)
+    engine.memory.append_pair(UPDATE, "Understood.")
+    assert engine.respond("O que ja te contei sobre o Atlas?") == reply
+
+
+def test_unrecognised_domain_does_not_get_a_guessed_translation(tmp_path):
+    engine, _, _ = build(tmp_path, replies=["Zeta is a regatta management application."])
+    save(engine, "O projeto Zeta trabalha com espectroscopia Raman.")
+    result = engine.respond("What did I tell you about project Zeta?")
+    assert "regatta" not in result.lower()
+    assert "Zeta" in result and "reliably" in result
+
+
+@pytest.mark.parametrize("extra", [
+    " The approved budget is 9000 euros.",
+    " But implementation is complete now.",
+    " You started implementation yesterday.",
+])
+def test_correct_anchor_cannot_mask_an_added_contradiction(tmp_path, extra):
+    good = "Atlas manages regattas; the architecture is designed, but implementation hasn't started."
+    engine, _, _ = build(tmp_path, replies=[good + extra])
+    save(engine)
+    engine.memory.append_pair(UPDATE, "Understood.")
+    result = engine.respond("What did I tell you about Atlas?")
+    assert result != good + extra and "9000" not in result
+
+
+@pytest.mark.parametrize("fact", [
+    "Talvez o projeto Atlas seja uma aplicacao de gestao de regatas.",
+    "O projeto Atlas nao e uma aplicacao de gestao de regatas.",
+])
+def test_fallback_never_promotes_uncertain_or_negated_purpose(tmp_path, fact):
+    engine, _, _ = build(tmp_path, replies=["Atlas is a regatta management application."])
+    engine.memory.append_pair(fact, "Understood.")
+    result = engine.respond("What did I tell you about Atlas?")
+    assert "intended to manage regattas" not in result
+    assert "reliably" in result
+
+
+def test_conflicting_values_do_not_become_a_false_fallback_receipt(tmp_path):
+    engine, _, _ = build(tmp_path, replies=["Delta has a budget of 100 euros."])
+    save(engine, "O projeto Delta e um inventario de equipamento. O orcamento e de 1250 euros.")
+    engine.memory.append_pair("No projeto Delta, o orcamento e de 1500 euros.", "Understood.")
+    result = engine.respond("What did I tell you about Delta?")
+    assert "planned budget is 1250" not in result
+
+
+def test_responsible_name_keeps_spelling_and_accents_in_fallback(tmp_path):
+    engine, _, _ = build(tmp_path, replies=["Ponte is run by Maria."])
+    save(engine, "O projeto Ponte é um portal de inscrições em eventos. A responsável é João.")
+    result = engine.respond("What did I tell you about Ponte?")
+    assert "João" in result and "Maria" not in result
+
+
+@pytest.mark.parametrize("fact,reply", [
+    ("O projeto Farol serve para agendar consultas.", "Farol is for scheduling appointments."),
+    ("O projeto Lume agora e um diario de viagens.", "Lume is now a travel diary, rather than a photo catalogue."),
+    ("O projeto Delta e um inventario de equipamento. O prazo e 19 de junho.",
+     "Delta is an inventory of equipment, with a deadline of the 19th of June."),
+    ("O projeto Brisa e uma aplicacao de notas.", "Brisa is an application for taking notes."),
+])
+def test_valid_domain_paraphrases_survive_the_guard(tmp_path, fact, reply):
+    engine, _, _ = build(tmp_path, replies=[reply])
+    save(engine, fact)
+    result = engine.respond(f"What did I tell you about project {fact.split()[2]}?")
+    assert result == reply
+
+
+def test_protected_facts_encode_the_negative_not_just_a_field_label(tmp_path):
+    engine, local, _ = build(tmp_path)
+    save(engine)
+    engine.memory.append_pair(UPDATE, "Understood.")
+    engine.respond("What did I tell you about Atlas?")
+    payload = local.calls[-1]["messages"][-1]["content"]
+    assert "you haven't started implementation yet" in payload
+
+
+def test_budget_contradiction_cannot_hide_behind_a_correct_negative(tmp_path):
+    bad = "Delta is an equipment inventory with an approved budget of 1250 euros. The budget has not been approved."
+    engine, _, _ = build(tmp_path, replies=[bad])
+    save(engine, "O projeto Delta e um inventario de equipamento. O orcamento e de 1250 euros.")
+    engine.memory.append_pair("No Delta, o orcamento ainda nao foi aprovado.", "Understood.")
+    assert engine.respond("What did I tell you about Delta?") != bad
+
+
+def test_literal_record_is_interpreted_not_returned_as_the_answer(tmp_path):
+    fact = "O projeto Atlas é uma aplicação de gestão de regatas."
+    engine, _, _ = build(tmp_path, "pt-PT", [fact])
+    save(engine, fact)
+    response = engine.respond("O que ja te contei sobre o Atlas?")
+    assert response != fact and "regatas" in response
+
+
+@pytest.mark.parametrize("update", [
+    "Mudei o objetivo do Atlas: agora e uma aplicacao de faturacao.",
+    "A arquitetura do Atlas ainda nao esta desenhada.",
+])
+def test_uncertain_contract_never_reintroduces_an_obsolete_fact(tmp_path, update):
+    engine, _, _ = build(tmp_path, replies=["Atlas is for managing regattas; its architecture is designed."])
+    save(engine)
+    engine.memory.append_pair(update, "Understood.")
+    result = engine.respond("What did I tell you about Atlas?")
+    assert "reliably" in result
