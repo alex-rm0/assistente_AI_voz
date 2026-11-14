@@ -466,7 +466,8 @@ def test_explicit_no_questions_is_enforced_in_engine(tmp_path, language, message
 ])
 def test_question_pause_outlasts_recent_context_and_generic_invitation(tmp_path, language, pause, followup):
     engine, local = build(tmp_path, language)
-    engine.memory.append_pair(pause, "Understood.")
+    engine.respond(pause)
+    local.calls.clear()
     for _ in range(5):
         engine.memory.append_pair("Certo.", "Understood.")
     local.replies = ["How was training?", "What draws you to painting?"]
@@ -483,10 +484,10 @@ def test_question_pause_outlasts_recent_context_and_generic_invitation(tmp_path,
 ])
 def test_pause_ends_only_on_explicit_user_reopening(tmp_path, pause, reopen):
     engine, _ = build(tmp_path)
-    engine.memory.append_pair(pause, "Understood.")
+    engine.respond(pause)
     engine.memory.append_pair("Quero conversar um pouco.", "Of course.")
     assert "OPTIONAL_QUESTIONS_PAUSED:" in engine._presence_question_discipline_instruction("Quero conversar.", "GENERAL_CONVERSATION")
-    engine.memory.append_pair(reopen, "Understood.")
+    engine.respond(reopen)
     instruction = engine._presence_question_discipline_instruction("Quero conversar.", "GENERAL_CONVERSATION")
     assert "OPTIONAL_QUESTIONS_PAUSED:" not in instruction
     assert "CONTEXTUAL_CURIOSITY:" in instruction
@@ -501,21 +502,24 @@ def test_pause_ends_only_on_explicit_user_reopening(tmp_path, pause, reopen):
 ])
 def test_non_global_or_quoted_refusal_does_not_pause_all_questions(tmp_path, message):
     engine, _ = build(tmp_path)
-    engine.memory.append_pair(message, "Understood.")
+    engine.respond(message)
+    assert engine._work_session.optional_questions_paused is False
     assert "OPTIONAL_QUESTIONS_PAUSED:" not in engine._presence_question_discipline_instruction("just chat", "GENERAL_CONVERSATION")
 
 
 def test_assistant_cannot_reopen_questions_for_user(tmp_path):
     engine, _ = build(tmp_path)
-    engine.memory.append_pair("No more questions for now.", "You can ask me questions again.")
-    engine.memory.append_pair("Ainda nao podes fazer perguntas.", "Understood.")
+    engine.respond("No more questions for now.")
+    engine.memory.append_pair("Certo.", "You can ask me questions again.")
+    engine.respond("Ainda nao podes fazer perguntas.")
     assert "OPTIONAL_QUESTIONS_PAUSED:" in engine._presence_question_discipline_instruction("just chat", "GENERAL_CONVERSATION")
 
 
 @pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
 def test_paused_questions_do_not_change_required_email_workflow(tmp_path, language):
     engine, local = build(tmp_path, language)
-    engine.memory.append_pair("Por agora nao quero perguntas.", "Understood.")
+    engine.respond("Por agora nao quero perguntas.")
+    local.calls.clear()
     reply = engine.respond("vamos escrever um mail")
     assert "?" in reply and engine._active_task_context is not None
     assert local.calls == []
@@ -537,14 +541,15 @@ def test_question_pause_does_not_block_task_clarification_in_composer():
 
 def test_social_checkin_does_not_override_question_pause(tmp_path):
     engine, local = build(tmp_path)
-    engine.memory.append_pair("No more questions for now.", "Understood.")
+    engine.respond("No more questions for now.")
+    local.calls.clear()
     reply = engine.respond("How are you?")
     assert "?" not in reply and local.calls == []
 
 
 def test_clear_conversation_removes_question_pause(tmp_path):
     engine, _ = build(tmp_path)
-    engine.memory.append_pair("No more questions for now.", "Understood.")
+    engine.respond("No more questions for now.")
     engine.clear_conversation()
     instruction = engine._presence_question_discipline_instruction("just chat", "GENERAL_CONVERSATION")
     assert "OPTIONAL_QUESTIONS_PAUSED:" not in instruction
@@ -557,3 +562,120 @@ def test_paused_question_guard_preserves_good_acknowledgement():
     composer = ResponseComposer(SimpleNamespace(chat=lambda *a, **kw: reply))
     assert composer.compose(ComposerRequest(intent="conversation", user_message="Let's just chat.",
         history=[{"role": "user", "content": "No more questions for now."}], response_language="en-GB")) == reply
+
+
+@pytest.mark.parametrize("language,pause,checkin", [
+    ("pt-PT", "Por agora nao quero perguntas.", "Como estas?"),
+    ("en-GB", "No more questions for now.", "How are you?"),
+])
+def test_session_question_pause_survives_history_eviction(tmp_path, language, pause, checkin):
+    from assistant.personal_model import PersonalModel
+    engine, local = build(tmp_path, language)
+    engine.personal_model = PersonalModel(tmp_path / "personal")
+    engine.response_composer.personal_model = engine.personal_model
+    engine.respond(pause)
+    for _ in range(12):
+        engine.respond("Que dia e hoje?")
+    assert all(pause not in item["content"] for item in engine.memory.load())
+    assert len(engine.memory.load()) == 20
+    assert "?" not in engine.respond(checkin)
+    local.replies = ["How was your day?"]
+    assert "?" not in engine.respond("Quero conversar um pouco.")
+    assert engine._work_session.optional_questions_paused is True
+    assert "OPTIONAL_QUESTIONS_PAUSED:" in local.calls[-1]["messages"][0]["content"]
+    assert engine.personal_model.list_entries() == []
+
+
+@pytest.mark.parametrize("language,pause,reopen", [
+    ("pt-PT", "Nao quero perguntas.", "Ja podes perguntar."),
+    ("en-GB", "No more questions for now.", "You can ask me questions again."),
+])
+def test_session_question_pause_can_resume_after_directive_was_evicted(tmp_path, language, pause, reopen):
+    engine, local = build(tmp_path, language)
+    engine.respond(pause)
+    for _ in range(12):
+        engine.respond("Que dia e hoje?")
+    assert engine._work_session.optional_questions_paused is True
+    engine.respond(reopen)
+    assert engine._work_session.optional_questions_paused is False
+    reply = "Como te correu o dia?" if language == "pt-PT" else "How was your day?"
+    local.replies = [reply]
+    assert engine.respond("Quero conversar um pouco.") == reply
+    assert "OPTIONAL_QUESTIONS_PAUSED:" not in local.calls[-1]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("reset", ["clear", "topic"])
+def test_session_question_pause_resets_at_conversation_boundary(tmp_path, reset):
+    engine, _ = build(tmp_path)
+    engine.respond("No more questions for now.")
+    assert engine._work_session.optional_questions_paused is True
+    if reset == "clear":
+        engine.clear_conversation()
+    else:
+        engine.respond("vamos mudar de tema")
+    assert engine._work_session.optional_questions_paused is False
+    instruction = engine._presence_question_discipline_instruction("just chat", "GENERAL_CONVERSATION")
+    assert "OPTIONAL_QUESTIONS_PAUSED:" not in instruction
+    assert "CONTEXTUAL_CURIOSITY:" in instruction
+
+
+def test_session_question_pause_resets_on_inactivity(tmp_path, monkeypatch):
+    engine, _ = build(tmp_path)
+    engine.respond("No more questions for now.")
+    assert engine._work_session.optional_questions_paused is True
+    monkeypatch.setattr(engine, "_remember_session_summary", lambda summary: None)
+    engine.session_manager = SimpleNamespace(end_if_inactive=lambda *a: object(), start_session=lambda: None,
+        record_message_pair=lambda *a: None, record_tool_used=lambda *a: None)
+    engine.respond("Que dia e hoje?")
+    assert engine.get_last_turn_telemetry()["selected_path"] == "SYSTEM_DATETIME"
+    assert engine._work_session.optional_questions_paused is False
+
+
+def test_new_engine_does_not_restore_session_pause_from_saved_history(tmp_path):
+    from assistant.personal_model import PersonalModel
+    first, _ = build(tmp_path / "first")
+    first.personal_model = PersonalModel(tmp_path / "personal")
+    first.response_composer.personal_model = first.personal_model
+    first.respond("lembra-te que gosto de pintar aguarelas")
+    first.respond("No more questions for now.")
+    second, local = build(tmp_path / "second")
+    second.memory = first.memory
+    second.personal_model = first.personal_model
+    second.response_composer.personal_model = first.personal_model
+    assert "?" in second.respond("How are you?")
+    local.replies = ["What draws you to painting?"]
+    second.respond("Quero conversar um pouco.")
+    assert "OPTIONAL_QUESTIONS_PAUSED:" not in local.calls[-1]["messages"][0]["content"]
+    assert "QUESTION_GOAL:" in local.calls[-1]["messages"][0]["content"]
+    assert second._work_session.optional_questions_paused is False
+
+
+def test_session_question_pause_is_updated_before_local_route(tmp_path):
+    engine, local = build(tmp_path)
+    engine.respond("No more questions for now. modo foco")
+    assert engine.presence.state.value == "FOCUS_MODE"
+    assert engine._work_session.optional_questions_paused is True
+    assert local.calls == []
+
+
+def test_required_email_questions_do_not_clear_session_pause(tmp_path):
+    engine, local = build(tmp_path)
+    engine.respond("No more questions for now.")
+    calls_before = len(local.calls)
+    assert "?" in engine.respond("vamos escrever um mail")
+    assert "?" in engine.respond("e para o Joao")
+    assert engine._work_session.optional_questions_paused is True
+    assert len(local.calls) == calls_before
+
+
+def test_composer_uses_authoritative_session_pause_instead_of_old_history(tmp_path):
+    from assistant.response_composer import ComposerRequest
+    engine, local = build(tmp_path)
+    engine.respond("No more questions for now.")
+    engine.respond("You can ask me questions again.")
+    reply = "What draws you to painting?"
+    local.replies = [reply]
+    request = ComposerRequest(intent="conversation", user_message="Quero conversar um pouco.", response_language="en-GB",
+        history=[{"role": "user", "content": "No more questions for now."}])
+    assert engine.response_composer.compose(request) == reply
+    assert "OPTIONAL_QUESTIONS_PAUSED:" not in local.calls[-1]["messages"][0]["content"]

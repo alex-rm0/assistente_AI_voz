@@ -193,10 +193,11 @@ class ComposerRequest:
 class ResponseComposer:
     """Directs the final response instead of repairing text after generation."""
 
-    def __init__(self, llm: ChatModel, voice_critic: VoiceCritic | None = None, personal_model=None, personal_memory_allowed=None) -> None:
+    def __init__(self, llm: ChatModel, voice_critic: VoiceCritic | None = None, personal_model=None, personal_memory_allowed=None, optional_question_pause=None) -> None:
         self.llm = llm
         self.personal_model = personal_model
         self.personal_memory_allowed = personal_memory_allowed
+        self.optional_question_pause = optional_question_pause
         self.voice_critic = voice_critic or VoiceCritic(llm)
 
     def compose(self, request: ComposerRequest) -> str:
@@ -234,11 +235,12 @@ class ResponseComposer:
         event = current_event(request.intent, request.user_message, request.history)
         system_prompt = _system_prompt_for(request)
         conversational = request.intent in {"conversation", "general_conversation", "conversa_normal", "social"}
+        questions_paused = self.optional_question_pause() if conversational and self.optional_question_pause is not None else None
         if conversational:
             refusal = declined_topic_constraint(request.user_message, request.history)
             if refusal and "DECLINED_TOPIC:" not in system_prompt:
                 system_prompt += "\n\n" + refusal
-            pause = optional_question_constraint(request.user_message, request.history)
+            pause = optional_question_constraint(request.user_message, request.history, paused=questions_paused)
             if pause and "OPTIONAL_QUESTIONS_PAUSED:" not in system_prompt:
                 system_prompt += "\n\n" + pause
         if event is not None:
@@ -278,7 +280,8 @@ class ResponseComposer:
         if conversational:
             reply = guard_selected_question(reply, request.question_discipline_instruction, request.response_language)
             reply = guard_declined_curiosity(reply, request.user_message, request.history,
-                                             request.question_discipline_instruction, request.response_language)
+                                             request.question_discipline_instruction, request.response_language,
+                                             questions_paused=questions_paused)
         return guard_memory_claim(reply, request.response_language) if request.intent in {"conversation", "general_conversation", "social"} else reply
 
     def regenerate(

@@ -1,4 +1,4 @@
-"""Bounded, read-only guidance for open conversation; no tool execution."""
+"""Bounded conversation guidance and transient question policy; no tools."""
 from __future__ import annotations
 
 import json
@@ -24,18 +24,28 @@ _RESUME_QUESTIONS = (
 )
 
 
-def optional_question_constraint(message, history):
-    """Replay explicit user directives in the current conversation, not preferences."""
-    paused = False
-    for item in [*history, {"role": "user", "content": message}]:
-        if item.get("role") != "user":
-            continue
-        for clause in re.split(r"[.!?;\n]", normalize(str(item.get("content", ""))).replace("\u2019", "'")):
-            clause = clause.strip()
-            if re.fullmatch(_PAUSE_QUESTIONS, clause):
-                paused = True
-            elif re.fullmatch(_RESUME_QUESTIONS, clause):
-                paused = False
+def _apply_question_directive(message, paused):
+    for clause in re.split(r"[.!?;\n]", normalize(str(message)).replace("\u2019", "'")):
+        clause = clause.strip()
+        if re.fullmatch(_PAUSE_QUESTIONS, clause):
+            paused = True
+        elif re.fullmatch(_RESUME_QUESTIONS, clause):
+            paused = False
+    return paused
+
+
+def update_optional_question_pause(session, message):
+    session.optional_questions_paused = _apply_question_directive(message, session.optional_questions_paused)
+
+
+def optional_question_constraint(message, history, *, paused=None):
+    """Session state is authoritative; standalone composers may replay supplied history."""
+    if paused is None:
+        paused = False
+        for item in history:
+            if item.get("role") == "user":
+                paused = _apply_question_directive(item.get("content", ""), paused)
+    paused = _apply_question_directive(message, paused)
     if not paused:
         return ""
     return ("OPTIONAL_QUESTIONS_PAUSED: The user explicitly asked for no questions for now. "
@@ -76,9 +86,11 @@ def declined_topic_constraint(message, history):
             "subject introduced by the user; otherwise a short acknowledgement without a question is enough.")
 
 
-def guard_declined_curiosity(reply, message, history, instruction, language):
+def guard_declined_curiosity(reply, message, history, instruction, language, *, questions_paused=None):
     """Fail closed only for optional interviewing, never task-required questions."""
-    paused = optional_question_constraint(message, history) or "OPTIONAL_QUESTIONS_PAUSED:" in instruction
+    paused = optional_question_constraint(message, history, paused=questions_paused)
+    if questions_paused is None:
+        paused = paused or "OPTIONAL_QUESTIONS_PAUSED:" in instruction
     optional = bool(instruction.strip() or is_open_invitation(message) or _personal_share(message)
                     or optional_question_constraint(message, []))
     if paused and optional and "?" in reply:
@@ -112,11 +124,10 @@ def social_wellbeing_reply(engine, message):
     if reply is None:
         return None
     history = engine._recent_conversation_history(message)
-    pause_history = engine.memory.load()[engine._conversation_segment_start:] if engine.presence.can_store_memory() else history
     assistants = [item.get("content", "") for item in history if item.get("role") == "assistant"]
     if assistants:
         reply = re.sub(r"^(?:Good morning|Good afternoon|Good evening|Bom dia|Boa tarde|Boa noite)\.\s*", "", reply)
-    if (optional_question_constraint(message, pause_history)
+    if (optional_question_constraint(message, [], paused=engine._work_session.optional_questions_paused)
             or not engine.presence.can_make_suggestions() or not _question_budget(history)
             or (assistants and "?" in assistants[-1])):
         return reply
@@ -257,9 +268,9 @@ def _question_goal(entry, history, personal_model):
     return None
 
 
-def grounded_guidance(message, history, memory, personal_model):
+def grounded_guidance(message, history, memory, personal_model, *, questions_paused=None):
     """Use evidence only for an open invitation or the topic just shared."""
-    if optional_question_constraint(message, history):
+    if optional_question_constraint(message, history, paused=questions_paused):
         return "", []
     share = _personal_share(message)
     if not is_open_invitation(message) and not share:
@@ -321,7 +332,7 @@ def question_discipline_guidance(engine, message):
     if engine.presence.can_store_memory():
         refusal_history = engine.memory.load()[engine._conversation_segment_start:]
     refusal = declined_topic_constraint(message, refusal_history)
-    pause = optional_question_constraint(message, refusal_history)
+    pause = optional_question_constraint(message, [], paused=engine._work_session.optional_questions_paused)
     session = engine._work_session
     busy = (session.active_task is not None or session.writing_context is not None
             or session.document_context is not None or engine.agent.has_pending_confirmation())
@@ -333,7 +344,8 @@ def question_discipline_guidance(engine, message):
     if eligible:
         try:
             guidance, sources = grounded_guidance(message, history, engine.long_term_memory,
-                                                 engine.personal_model if engine.presence.can_store_memory() else None)
+                                                 engine.personal_model if engine.presence.can_store_memory() else None,
+                                                 questions_paused=engine._work_session.optional_questions_paused)
         except Exception:
             eligible = False
     if eligible:

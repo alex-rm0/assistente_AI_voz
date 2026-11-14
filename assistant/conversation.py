@@ -126,7 +126,7 @@ from assistant.personal_assistant import (
     generate_task_summary,
 )
 from assistant.personal_model import PersonalModel, infer_category
-from assistant.conversation_guidance import question_discipline_guidance, is_open_invitation, remove_repeated_service_question, unsupported_plan_claim, social_wellbeing_reply
+from assistant.conversation_guidance import question_discipline_guidance, is_open_invitation, remove_repeated_service_question, unsupported_plan_claim, social_wellbeing_reply, update_optional_question_pause
 from assistant.presence_decision import (
     REASON_VAGUE_ACTION_REFERENCE,
     PersonalCandidate,
@@ -348,6 +348,7 @@ class WorkSession:
 
     active_task: ActiveTaskContext | None = None
     memory_consent: MemoryConsent = field(default_factory=MemoryConsent)
+    optional_questions_paused: bool = False
     document_context: ActiveDocumentContext | None = None
     writing_context: PendingWritingTask | None = None
     # Real, wired: tasks pushed aside by an explicit pause or by starting a
@@ -474,6 +475,7 @@ class AssistantEngine:
             llm,
             personal_model=personal_model,
             personal_memory_allowed=lambda: self.presence.can_store_memory(),
+            optional_question_pause=lambda: self._work_session.optional_questions_paused,
             voice_critic=VoiceCritic(voice_critic_llm) if voice_critic_llm is not None else None,
         )
         self.semantic_extractor = semantic_extractor or _local_ollama_semantic_extractor(llm)
@@ -837,10 +839,12 @@ class AssistantEngine:
                 # window and the LLM volunteers it back on an unrelated
                 # new turn.
                 self._conversation_segment_start = len(self.memory.load())
+                self._work_session.optional_questions_paused = False
             if self.presence.state == PresenceState.ACTIVE_CONVERSATION:
                 self.session_manager.start_session()
         request_started_at = time.perf_counter()
         self._begin_turn_trace(user_message)
+        update_optional_question_pause(self._work_session, user_message)
         personal_response = handle_personal_memory(self, user_message)
         if personal_response is not None:
             return self._complete_turn(user_message, personal_response, "PERSONAL_MEMORY", technical=True, selected_path="MEMORY_COMMAND")
@@ -1826,6 +1830,7 @@ class AssistantEngine:
 
     def _reset_transient_context(self) -> None:
         self._work_session.memory_consent = MemoryConsent()
+        self._work_session.optional_questions_paused = False
         self._active_operation_type = ""
         self._active_operation_topic = ""
         self._active_operation_id = ""
