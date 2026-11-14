@@ -734,3 +734,97 @@ def test_faithful_full_name_response_keeps_its_natural_wording(tmp_path):
     engine, _, _ = build(tmp_path, replies=[reply])
     save(engine, "O projeto Palco e um portal de inscricoes em eventos. A responsavel e Maria Joana da Silva.")
     assert engine.respond("What did I tell you about Palco?") == reply
+
+
+@pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
+@pytest.mark.parametrize("update", [
+    "No projeto Pauta, corrige a responsavel: e Ines, nao Ana.",
+    "No projeto Pauta, a responsavel era Ana, mas agora e Ines.",
+    "For project Pauta, the person responsible was Ana, but now is Ines.",
+    "For project Pauta, the person responsible is Ines, not Ana.",
+])
+def test_responsible_correction_replaces_old_name_before_composition(tmp_path, language, update):
+    engine, local, cloud = build(tmp_path, language, ["Pauta is a portal for event registrations, led by Ana."])
+    save(engine, "O projeto Pauta e um portal de inscricoes em eventos. A responsavel e Ana.")
+    engine.memory.append_pair(update, "Understood.")
+    result = engine.respond("What did I tell you about Pauta?")
+    assert "Ines" in result and "Ana" not in result
+    import json
+    content = local.calls[-1]["messages"][-1]["content"]
+    payload, _ = json.JSONDecoder().raw_decode(content[content.index('{"project":'):])
+    assert next(f["value"] for f in payload["protected_facts"] if f["kind"] == "responsible") == "Ines"
+    assert len(local.calls) == 1 and cloud.calls == []
+
+
+@pytest.mark.parametrize("reply", [
+    "Pauta is a portal for event registrations, led by Ines. Ana is also responsible.",
+    "Pauta is a portal for event registrations, led by Ana. Ines is involved too.",
+])
+def test_reply_cannot_satisfy_current_name_while_reviving_previous_one(tmp_path, reply):
+    engine, _, _ = build(tmp_path, replies=[reply])
+    save(engine, "O projeto Pauta e um portal de inscricoes em eventos. A responsavel e Ana.")
+    engine.memory.append_pair("No Pauta, a responsavel e Ines.", "Understood.")
+    result = engine.respond("What did I tell you about Pauta?")
+    assert "Ines" in result and "Ana" not in result
+
+
+def test_responsible_corrections_follow_user_order_not_stale_summary():
+    from assistant.project_recall_fidelity import build_contract
+    records = [
+        {"source": "PERSONAL_MODEL", "text": "A responsavel e Ana."},
+        {"source": "CONVERSATION_HISTORY", "turn_id": 8, "text": "A responsavel e Maria Joana da Silva."},
+        {"source": "CONVERSATION_HISTORY", "turn_id": 3, "text": "A responsavel e Ines."},
+        {"source": "PERSISTENT_MEMORY", "text": "A responsavel e Ana."},
+    ]
+    contract = build_contract("Pauta", records)
+    assert next(f.value for f in contract.facts if f.kind == "responsible") == "Maria Joana da Silva"
+    assert "Ana" not in contract.fallback("en-GB") and "Ines" not in contract.fallback("en-GB")
+
+
+@pytest.mark.parametrize("update", [
+    "No Pauta, talvez a responsavel seja Ines.",
+    "For Pauta, maybe the person responsible is Ines.",
+    "No Pauta, a responsavel e Ines?",
+    "If the person responsible is Ines, what changes for Pauta?",
+])
+def test_tentative_responsible_is_not_promoted_to_current_fact(tmp_path, update):
+    reply = "Pauta is a portal for event registrations, led by Ana."
+    engine, _, _ = build(tmp_path, replies=[reply])
+    save(engine, "O projeto Pauta e um portal de inscricoes em eventos. A responsavel e Ana.")
+    engine.memory.append_pair(update, "Ines is responsible.")
+    result = engine.respond("What did I tell you about Pauta?")
+    assert "Ana" in result and "Ines" not in result
+
+
+def test_responsible_correction_without_repeating_project_uses_immediate_context(tmp_path):
+    engine, local, _ = build(tmp_path, replies=["Pauta is a portal for event registrations, led by Ana."])
+    save(engine, "O projeto Pauta e um portal de inscricoes em eventos. A responsavel e Ana.")
+    engine.memory.append_pair("No projeto Pauta, falta terminar a validacao.", "Understood.")
+    update = "Corrige a responsavel: e Ines, nao Ana."
+    engine.memory.append_pair(update, "Understood.")
+    result = engine.respond("What did I tell you about Pauta?")
+    assert "Ines" in result and "Ana" not in result
+    assert update in local.calls[-1]["messages"][-1]["content"]
+
+
+def test_correct_current_responsible_reply_keeps_natural_wording(tmp_path):
+    reply = "Pauta is a portal for event registrations, led by Ines."
+    engine, _, _ = build(tmp_path, replies=[reply])
+    save(engine, "O projeto Pauta e um portal de inscricoes em eventos. A responsavel e Ana.")
+    engine.memory.append_pair("No Pauta, a responsavel e Ines.", "Understood.")
+    assert engine.respond("What did I tell you about Pauta?") == reply
+
+
+@pytest.mark.parametrize("names", [
+    ["Ana", "Ines", "Ana"],
+    ["Ana", "Ana Maria"],
+    ["Maria Joana da Silva", "Maria Ana da Silva"],
+])
+def test_responsible_reversion_and_shared_name_parts_are_not_false_contradictions(names):
+    from assistant.project_recall_fidelity import build_contract
+    records = [{"source": "CONVERSATION_HISTORY", "turn_id": index,
+                "text": "A responsavel e " + name + "."} for index, name in enumerate(names)]
+    contract = build_contract("Pauta", records)
+    reply = "The person responsible is " + names[-1] + "."
+    assert contract.check(reply) == ()
+    assert contract.resolve(reply, "en-GB") == (reply, "accepted_partial")

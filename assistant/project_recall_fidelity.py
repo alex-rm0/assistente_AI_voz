@@ -5,7 +5,7 @@ are not translated by guessing. Original records remain evidence, never receipts
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 import unicodedata
 
@@ -110,7 +110,30 @@ def _named_references(records: tuple[str, ...], project: str) -> set[str]:
 def is_project_update(text: str) -> bool:
     text = _normal(text)
     return bool(re.search(_STARTED, text) or re.search(_STATES[1][0], text) or
-                (re.search(_REVISION, text) and re.search(r"orcamento|budget|prazo|deadline", text)))
+                (re.search(_REVISION, text) and re.search(r"orcamento|budget|prazo|deadline|responsavel|person responsible", text)))
+
+
+def _responsible_fact(text: str) -> ProtectedFact | None:
+    if re.search(r"\b(?:talvez|maybe|perhaps|se|if)\b|\?", _normal(text)):
+        return None
+    role = r"(?:respons[a\u00e1]vel|person responsible)"
+    present = r"(?:[e\u00e9]|is)"
+    pattern = (
+        role + r"(?:\s+" + present + r"|\s*:\s*" + present
+        + r"|\s+(?:era|was)\s+[^.;!?\n]+?\s+(?:mas agora|but now)\s+" + present + r")\s+"
+        r"(?:a |o )?([^\n.,;:!?()]+?)"
+        r"(?=\s+(?:e|and)\s+(?:a|o|the)\b|\s+(?:com|with)\s+(?:an? )?[^\W\d_]\b"
+        r"|\s+(?:n[a\u00e3]o|not)\b|[\n.,;:!?()]|$)"
+    )
+    matches = list(re.finditer(pattern, text, re.I))
+    if not matches:
+        return None
+    value = " ".join(matches[-1].group(1).strip(' \t"\u00ab\u00bb\u201c\u201d').split())
+    if not value:
+        return None
+    name_pattern = r"\b" + r"\s+".join(re.escape(_normal(word)) for word in value.split()) + r"\b"
+    return ProtectedFact("responsible", value, name_pattern,
+                         f"a pessoa respons\u00e1vel \u00e9 {value}", f"the person responsible is {value}")
 
 
 def _budget_fact(value: str) -> ProtectedFact:
@@ -134,6 +157,7 @@ def _uncertain_attribute(kind: str) -> ProtectedFact:
 
 def _apply_user_updates(facts: list[ProtectedFact], records: list[dict]) -> list[ProtectedFact]:
     current = {fact.kind: fact for fact in facts}
+    retired_names = set()
     # Only ordered user turns may override the snapshot. Untimestamped generated
     # summaries appearing after the history are not newer user corrections.
     users = [(index, r) for index, r in enumerate(records)
@@ -143,6 +167,12 @@ def _apply_user_updates(facts: list[ProtectedFact], records: list[dict]) -> list
         text = _normal(record["text"])
         if re.search(r"\b(?:talvez|maybe|perhaps)\b|\?|\b(?:se|if)\b", text):
             continue
+        responsible = _responsible_fact(record["text"])
+        if responsible:
+            previous = current.get("responsible")
+            if previous and previous.pattern != responsible.pattern:
+                retired_names.add(previous.pattern)
+            current["responsible"] = responsible
         started = list(re.finditer(_STARTED, text))
         not_started = list(re.finditer(_STATES[1][0], text))
         if not_started and (not started or not_started[-1].start() > started[-1].start()):
@@ -174,6 +204,11 @@ def _apply_user_updates(facts: list[ProtectedFact], records: list[dict]) -> list
                     month = _MONTHS[([m.lower() for m in _EN_MONTHS].index(month))] if month not in _MONTHS else month
                     if 1 <= int(day) <= 31:
                         current[kind] = _deadline_fact(day, month)
+    if "responsible" in current and retired_names:
+        responsible = current["responsible"]
+        # Do not reject a legitimate current full name containing a former short name.
+        stale = [pattern for pattern in sorted(retired_names) if not re.search(pattern, _normal(responsible.value))]
+        current["responsible"] = replace(responsible, contradiction="|".join(stale) or "(?!)")
     return list(current.values())
 
 
@@ -217,8 +252,14 @@ class ProjectRecallContract:
             if any(re.search(pattern, text) and value in self.retired_purposes
                    for pattern, value, _, _ in _PURPOSES):
                 reasons.append("unsupported_domain")
-            if any(not re.search(r"\b" + re.escape(name) + r"\b", text)
-                   for name in _named_references(self.original_records, self.project)):
+            names = _named_references(self.original_records, self.project)
+            responsible = next((f for f in self.facts if f.kind == "responsible"), None)
+            if responsible:
+                for record in self.original_records:
+                    old = _responsible_fact(record)
+                    if old and old.value != responsible.value:
+                        names.difference_update(_normal(word) for word in old.value.split())
+            if any(not re.search(r"\b" + re.escape(name) + r"\b", text) for name in names):
                 reasons.append("named_reference")
         if purpose and re.search(r"(?:not|nao) (?:an? |uma? |para |for |manage\w* |gerir )+[^.;]*(?:" + purpose.pattern + ")", text):
             reasons.append("negated_purpose")
@@ -305,17 +346,9 @@ def build_contract(project: str, records: list[dict]) -> ProjectRecallContract:
     for source, kind, pattern, pt, en, contradiction in _STATES:
         if re.search(source, joined):
             facts.append(ProtectedFact(kind, en, pattern, pt, en, contradiction))
-    name_pattern = (
-        r"(?:respons[a\u00e1]vel (?:[e\u00e9]|is)|person responsible is) (?:a |o )?([^\n.,;:!?()]+?)"
-        r"(?=\s+(?:e|and)\s+(?:a|o|the)\b|\s+(?:com|with)\s+(?:an? )?[^\W\d_]\b|[\n.,;:!?()]|$)"
-    )
-    name = re.search(name_pattern, "\n".join(originals), re.I)
-    if name:
-        value = " ".join(name.group(1).strip(' \t"\u00ab\u00bb\u201c\u201d').split())
-        if value:
-            pattern = r"\b" + r"\s+".join(re.escape(_normal(word)) for word in value.split()) + r"\b"
-            facts.append(ProtectedFact("responsible", value, pattern,
-                                       f"a pessoa respons\u00e1vel \u00e9 {value}", f"the person responsible is {value}"))
+    responsible = next((fact for text in originals if (fact := _responsible_fact(text))), None)
+    if responsible:
+        facts.append(responsible)
     budgets = list(re.finditer(r"(?:orcamento|budget)(?: e| is)?(?: de| of)? (\d+) (?:euros|eur)\b", joined))
     budget = budgets[-1] if budgets else None
     if budget:
