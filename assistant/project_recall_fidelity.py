@@ -293,7 +293,10 @@ class ProjectRecallContract:
             prefix.append(sentence)
         candidate = " ".join(prefix)
         require_all = any(f.kind == "purpose" for f in self.facts)
-        if candidate and not self.check(candidate, require_all=require_all):
+        # A split at a title may leave a valid fact followed by "not Ms.".
+        # Do not return that fragment: the grounded fallback is already complete.
+        cut_at_title = re.search(r"\b(?:sr|sra|dr|dra|prof|profa|eng|enga|mr|mrs|ms)\.$", candidate, re.I)
+        if candidate and not cut_at_title and not self.check(candidate, require_all=require_all):
             return candidate, "filtered"
         return self.fallback(language), "fallback"
 

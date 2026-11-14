@@ -828,3 +828,57 @@ def test_responsible_reversion_and_shared_name_parts_are_not_false_contradiction
     reply = "The person responsible is " + names[-1] + "."
     assert contract.check(reply) == ()
     assert contract.resolve(reply, "en-GB") == (reply, "accepted_partial")
+
+
+@pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
+@pytest.mark.parametrize("title", ["Sra.", "Sr.", "Dra.", "Dr.", "Prof.", "Profa.", "Eng.", "Enga.", "Mr.", "Mrs.", "Ms."])
+def test_recall_does_not_return_a_prefix_cut_at_a_title(tmp_path, language, title):
+    from assistant.project_recall_fidelity import build_contract
+    raw = (f"Lembrei-me que o projeto Pauta e um portal de inscricoes em eventos. "
+           f"A responsavel e a {title} Ines, nao a {title} Ana. Foi corrigida.")
+    engine, local, cloud = build(tmp_path, language, [raw])
+    fact = "O projeto Pauta e um portal de inscricoes em eventos. A responsavel e Ana."
+    update = "No projeto Pauta, corrige a responsavel: e Ines, nao Ana."
+    save(engine, fact)
+    engine.memory.append_pair(update, "Understood.")
+    result = engine.respond("What did I tell you about Pauta?")
+    contract = build_contract("Pauta", [{"source": "PERSONAL_MODEL", "text": fact},
+                                        {"source": "CONVERSATION_HISTORY", "text": update}])
+    assert result == contract.fallback(language)
+    assert "Ines" in result and "Ana" not in result and not result.endswith(title)
+    assert len(local.calls) == 1 and cloud.calls == []
+
+
+@pytest.mark.parametrize("language,raw", [
+    ("pt-PT", "Lembrei-me que o projeto Pauta \u00e9 um portal de inscri\u00e7\u00f5es em eventos. A respons\u00e1vel \u00e9 a Sra. In\u00eas, n\u00e3o a Sra. Ana. Foi corrigida."),
+    ("en-GB", "Pauta manages event registrations. The person responsible is Ms. Ines, not Ms. Ana. This was corrected."),
+])
+def test_live_title_cut_uses_complete_grounded_fallback(language, raw):
+    from assistant.project_recall_fidelity import build_contract
+    contract = build_contract("Pauta", [
+        {"source": "PERSONAL_MODEL", "text": "O projeto Pauta e um portal de inscricoes em eventos. A responsavel e Ana."},
+        {"source": "CONVERSATION_HISTORY", "text": "No projeto Pauta, corrige a responsavel: e Ines, nao Ana."},
+    ])
+    response, status = contract.resolve(raw, language)
+    assert (response, status) == (contract.fallback(language), "fallback")
+    assert "Ana" not in response
+
+
+@pytest.mark.parametrize("language,safe", [
+    ("pt-PT", "Pauta permite gerir inscri\u00e7\u00f5es em eventos. A respons\u00e1vel \u00e9 a Sra. Ines."),
+    ("en-GB", "Pauta manages event registrations. The person responsible is Ms. Ines."),
+])
+def test_titles_in_complete_safe_sentences_keep_natural_wording(language, safe):
+    from assistant.project_recall_fidelity import build_contract
+    contract = build_contract("Pauta", [{"text": "O projeto Pauta e um portal de inscricoes em eventos. A responsavel e Ines."}])
+    assert contract.resolve(safe, language) == (safe, "accepted")
+    assert contract.resolve(safe + " What would you like to do next?", language) == (safe, "filtered")
+
+
+def test_title_cannot_bridge_safe_fact_to_an_unsupported_number():
+    from assistant.project_recall_fidelity import build_contract
+    contract = build_contract("Caderno", [{"text": "O projeto Caderno e uma aplicacao de notas."}])
+    raw = "Caderno is a notes application. The budget was approved by Dr. 9000 euros. It is confirmed."
+    response, status = contract.resolve(raw, "en-GB")
+    assert response == contract.fallback("en-GB") and status == "fallback"
+    assert "9000" not in response and not response.endswith("Dr.")
