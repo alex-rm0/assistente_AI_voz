@@ -8346,6 +8346,8 @@ class AssistantEngine:
             self._refresh_memory_recall_continuity("task", retrieval)
             return retrieval.final_answer
 
+        if (response := recall_project_facts(self, user_message)) is not None:
+            return response
         # TTL-based rather than "was the immediately previous turn a recall":
         # a follow-up like "E quando é?" should still resolve even if a quick
         # unrelated turn (e.g. a fast-route command) slipped in between.
@@ -8414,8 +8416,6 @@ class AssistantEngine:
         return retrieval.final_answer
 
     def _try_project_history_recall(self, user_message: str) -> str | None:
-        if (response := recall_project_facts(self, user_message)) is not None:
-            return response
         normalized = _normalize_text(user_message)
         if _looks_like_complete_text_summary_request(user_message):
             return None

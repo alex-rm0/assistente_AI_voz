@@ -573,3 +573,66 @@ def test_filter_does_not_keep_a_confirmation_of_a_removed_invention(tmp_path):
     engine, _, _ = build(tmp_path, replies=[useful + " The budget is 9000 euros. It has been confirmed."])
     save(engine, "O projeto Vargem serve para desenhar jardins acessiveis.")
     assert engine.respond("What did I tell you about Vargem?") == useful
+
+
+@pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
+@pytest.mark.parametrize("question", [
+    "Lembras-te do que te disse sobre o projeto Pinho?",
+    "Ainda te lembras do projeto Pinho?",
+    "Recordas-te do que te contei sobre o projeto Pinho?",
+    "Do you remember what I told you about project Pinho?",
+])
+def test_project_recall_variants_do_not_go_to_academic_memory(tmp_path, language, question):
+    from assistant.long_term_memory import LongTermMemory
+
+    reply = ("O Pinho \u00e9 uma aplica\u00e7\u00e3o de notas, como me contaste." if language == "pt-PT" else
+             "Pinho is a notes application.")
+    engine, local, cloud = build(tmp_path, language, [reply])
+    engine.long_term_memory = LongTermMemory(tmp_path / "persistent", embeddings_enabled=False)
+    academic_queries = []
+    search_academic = engine.long_term_memory.search_structured_facts_text
+    def record_academic_query(*args, **kwargs):
+        academic_queries.append(args)
+        return search_academic(*args, **kwargs)
+    engine.long_term_memory.search_structured_facts_text = record_academic_query
+    save(engine, "O projeto Pinho e uma aplicacao de notas.")
+    result = engine.respond(question)
+    trace = engine.get_last_turn_telemetry()
+    assert academic_queries == []
+    assert trace["selected_path"] == "MEMORY_RECALL"
+    assert "PERSONAL_MODEL" in trace["grounding_sources"]
+    assert trace["llm_calls"] == 1 and cloud.calls == []
+    assert "PROJECT_MEMORY_RECALL" in local.calls[-1]["messages"][-1]["content"]
+    assert result == reply
+    assert len(engine.personal_model.list_entries()) == 1
+
+
+@pytest.mark.parametrize("question", [
+    "Lembras-te do exame que tenho na sexta-feira?",
+    "Lembras-te do exame sobre o projeto Pinho?",
+])
+def test_academic_recall_is_not_reclassified_as_a_project_query(question):
+    from assistant.memory_recall import is_memory_recall_question
+    assert is_memory_recall_question(question.lower())
+
+
+@pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
+def test_exam_about_a_project_still_uses_academic_retrieval(tmp_path, language):
+    from assistant.long_term_memory import LongTermMemory
+
+    engine, local, cloud = build(tmp_path, language)
+    engine.long_term_memory = LongTermMemory(tmp_path / "persistent", embeddings_enabled=False)
+    save(engine, "O projeto Pinho e uma aplicacao de notas.")
+    engine.respond("Lembras-te do exame sobre o projeto Pinho?")
+    trace = engine.get_last_turn_telemetry()
+    assert trace["selected_path"] == "MEMORY_RECALL"
+    assert "PERSONAL_MODEL" not in trace["grounding_sources"]
+    assert trace["llm_calls"] == 0 and not local.calls and not cloud.calls
+
+
+def test_project_called_exame_is_not_the_academic_topic(tmp_path):
+    engine, local, _ = build(tmp_path)
+    save(engine, "O projeto Exame e uma aplicacao de notas.")
+    engine.respond("Lembras-te do projeto Exame?")
+    assert "PERSONAL_MODEL" in engine.get_last_turn_telemetry()["grounding_sources"]
+    assert len(local.calls) == 1

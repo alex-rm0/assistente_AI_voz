@@ -73,8 +73,16 @@ def relevant_personal_request(request, model):
 def recall_project_facts(engine, message: str) -> str | None:
     """Resolve user-specific project recall before general knowledge composition."""
     query = normalized(message).strip()
-    if not re.match(r"^o que\b.*\b(?:te contei|te disse|te falei)\b|"
-                    r"^what (?:have i(?: already)? told|did i tell) you\b", query):
+    reference = re.search(r"\b(?:projeto|projecto|project)\s+[\"'\u00ab\u201c]?[\w.-]+", query)
+    subject_prefix = query[:reference.start()] if reference else query
+    if re.search(r"\b(?:exame|exam|teste|test|prova|disciplina|discipline|curso|course)\b", subject_prefix):
+        return None
+    canonical = re.match(r"^o que\b.*\b(?:te contei|te disse|te falei)\b|"
+                         r"^what (?:have i(?: already)? told|did i tell) you\b", query)
+    alternative = reference and re.match(
+        r"^(?:(?:entao|mas|ainda|nao)\s*,?\s*)*(?:te (?:lembras|recordas)\b|(?:lembras|recordas)[ -]te\b|"
+        r"(?:do you|can you|could you) (?:still )?remember\b)", query)
+    if not (canonical or alternative):
         return None
     history = engine._recent_conversation_history(message, limit=40)
     model = engine.personal_model
