@@ -62,6 +62,82 @@ _STATES = (
      "ainda est\u00e1s a decidir por onde come\u00e7ar", "you are still deciding where to begin", "(?!)"),
 )
 
+_MONTHS = "janeiro fevereiro marco abril maio junho julho agosto setembro outubro novembro dezembro".split()
+_EN_MONTHS = "January February March April May June July August September October November December".split()
+_REVISION = r"\b(?:corrig\w*|alter\w*|ajust\w*|revis\w*|correct\w*|chang\w*|updat\w*|agora|now)\b"
+_STARTED = r"(?:ja (?:comecei|comecaste)|(?:i|you|we|it) (?:have |has |already )?(?:started|begun)|(?:i've|you've) (?:already )?(?:started|begun)).*implement"
+
+
+def is_project_update(text: str) -> bool:
+    text = _normal(text)
+    return bool(re.search(_STARTED, text) or re.search(_STATES[1][0], text) or
+                (re.search(_REVISION, text) and re.search(r"orcamento|budget|prazo|deadline", text)))
+
+
+def _budget_fact(value: str) -> ProtectedFact:
+    return ProtectedFact("budget", value + " EUR", rf"\b{value}\s*(?:euros|eur)\b",
+                         f"o or\u00e7amento previsto \u00e9 de {value} euros", f"the planned budget is {value} euros")
+
+
+def _deadline_fact(day: str, month: str) -> ProtectedFact:
+    en_month = _EN_MONTHS[_MONTHS.index(month)]
+    pattern = rf"\b(?:{day}(?:st|nd|rd|th)? (?:(?:de|of) )?(?:{month}|{en_month.lower()})|{en_month.lower()} {day}(?:st|nd|rd|th)?)\b"
+    return ProtectedFact("deadline", f"{day} {en_month}", pattern,
+                         f"o prazo \u00e9 {day} de {month}", f"the deadline is {day} {en_month}")
+
+
+def _uncertain_attribute(kind: str) -> ProtectedFact:
+    pt, en = (("o or\u00e7amento foi revisto, mas o valor atual est\u00e1 por confirmar",
+               "the budget has been revised, but its current amount is unconfirmed") if kind == "budget" else
+              ("o prazo foi revisto, mas a data atual est\u00e1 por confirmar",
+               "the deadline has been revised, but its current date is unconfirmed"))
+    return ProtectedFact(kind, "unconfirmed", r"(?:confirm|uncertain|revis)", pt, en)
+
+
+def _apply_user_updates(facts: list[ProtectedFact], records: list[dict]) -> list[ProtectedFact]:
+    current = {fact.kind: fact for fact in facts}
+    # Only ordered user turns may override the snapshot. Untimestamped generated
+    # summaries appearing after the history are not newer user corrections.
+    users = [(index, r) for index, r in enumerate(records)
+             if r.get("source", "CONVERSATION_HISTORY") == "CONVERSATION_HISTORY"]
+    users.sort(key=lambda item: item[1].get("turn_id", item[0]))
+    for _, record in users:
+        text = _normal(record["text"])
+        if re.search(r"\b(?:talvez|maybe|perhaps)\b|\?|\b(?:se|if)\b", text):
+            continue
+        started = list(re.finditer(_STARTED, text))
+        not_started = list(re.finditer(_STATES[1][0], text))
+        if not_started and (not started or not_started[-1].start() > started[-1].start()):
+            _, kind, pattern, pt, en, contradiction = _STATES[1]
+            current[kind] = ProtectedFact(kind, en, pattern, pt, en, contradiction)
+        elif started:
+            current["implementation"] = ProtectedFact("implementation", "implementation has started",
+                r"implementation (?:has |already )?started|implementacao (?:ja )?comecou|you(?:'ve| have)? (?:already )?(?:started|begun) implement|ja comecaste a implement",
+                "a implementa\u00e7\u00e3o j\u00e1 come\u00e7ou", "implementation has started",
+                r"you (?:haven't|have not) (?:yet )?(?:started|begun).*implement|nao comecaste.*implement|implementation (?:has not|hasn't) (?:yet )?(?:started|begun)")
+        for kind, label in (("budget", r"orcamento|budget"), ("deadline", r"prazo|deadline")):
+            if not re.search(label, text) or not re.search(_REVISION, text):
+                continue
+            # Discard the old attribute even when the new value cannot be parsed.
+            current.pop("unknowns", None)  # The old compound denial is no longer true as a whole.
+            current[kind] = _uncertain_attribute(kind)
+            positive = re.split(r"\b(?:nao|not)\b", text)[0]
+            target = re.search(r"(?:para|\bto|agora (?:e|sao)|now (?:is|at))\s+(.*)", positive)
+            if target is None:
+                continue
+            if kind == "budget":
+                amount = re.match(r"(\d+)\s+(?:euros|eur)\b", target[1])
+                if amount:
+                    current[kind] = _budget_fact(amount[1])
+            else:
+                date = re.match(r"(\d{1,2}) (?:de )?(" + "|".join(_MONTHS + [m.lower() for m in _EN_MONTHS]) + r")\b", target[1])
+                if date:
+                    day, month = date.groups()
+                    month = _MONTHS[([m.lower() for m in _EN_MONTHS].index(month))] if month not in _MONTHS else month
+                    if 1 <= int(day) <= 31:
+                        current[kind] = _deadline_fact(day, month)
+    return list(current.values())
+
 
 @dataclass(frozen=True)
 class ProjectRecallContract:
@@ -95,7 +171,7 @@ class ProjectRecallContract:
         purpose = next(f for f in self.facts if f.kind == "purpose")
         if re.search(r"(?:not|nao) (?:an? |uma? |para |for |manage\w* |gerir )+[^.;]*(?:" + purpose.pattern + ")", text):
             reasons.append("negated_purpose")
-        if any(f.kind == "implementation" for f in self.facts) and re.search(
+        if any(f.kind == "implementation" and "haven't" in f.value for f in self.facts) and re.search(
                 r"(?:you (?:have )?(?:started|begun)|ja comecaste).*implement", text):
             reasons.append("implementation_contradiction")
         if purpose.value == "regattas" and re.search(r"waterway|water management|sailing|rowing|vias navegaveis|\b(?:rios|vela|remo)\b", text):
@@ -134,7 +210,7 @@ def build_contract(project: str, records: list[dict]) -> ProjectRecallContract:
         if matches:
             _, (pattern, value, pt, en) = max(matches, key=lambda match: match[0])
             purpose = ProtectedFact("purpose", value, pattern, pt, en)
-        elif re.search(r"mudei o objetivo|changed (?:its|the) (?:purpose|objective)|agora (?:e|trata)|now (?:is|handles)", positive):
+        elif re.search(r"mudei o objetivo|changed (?:its|the) (?:purpose|objective)|agora trata|now handles", positive):
             purpose = None  # A new unknown domain must not revive the old one.
     facts = [purpose] if purpose else []
     for source, kind, pattern, pt, en, contradiction in _STATES:
@@ -147,24 +223,15 @@ def build_contract(project: str, records: list[dict]) -> ProjectRecallContract:
         facts.append(ProtectedFact("responsible", value, r"\b" + re.escape(_normal(value)) + r"\b",
                                    f"a pessoa respons\u00e1vel \u00e9 {value}", f"the person responsible is {value}"))
     budgets = list(re.finditer(r"(?:orcamento|budget)(?: e| is)?(?: de| of)? (\d+) (?:euros|eur)\b", joined))
-    unresolved |= len({m.group(1) for m in budgets}) > 1
     budget = budgets[-1] if budgets else None
     if budget:
-        value = budget.group(1)
-        facts.append(ProtectedFact("budget", value + " EUR", rf"\b{value}\s*(?:euros|eur)\b",
-                                   f"o or\u00e7amento previsto \u00e9 de {value} euros", f"the planned budget is {value} euros"))
-    months = "janeiro fevereiro marco abril maio junho julho agosto setembro outubro novembro dezembro".split()
-    english_months = "January February March April May June July August September October November December".split()
-    date = re.search(r"(?:prazo|deadline).*?\b(\d{1,2}) de (" + "|".join(months) + r")\b", joined)
+        facts.append(_uncertain_attribute("budget") if len({m.group(1) for m in budgets}) > 1 else _budget_fact(budget[1]))
+    date = re.search(r"(?:prazo|deadline).*?\b(\d{1,2}) de (" + "|".join(_MONTHS) + r")\b", joined)
     if date:
-        day, month = date.groups()
-        en_month = english_months[months.index(month)]
-        pattern = rf"\b(?:{day}(?:st|nd|rd|th)? (?:(?:de|of) )?(?:{month}|{en_month.lower()})|{en_month.lower()} {day}(?:st|nd|rd|th)?)\b"
-        facts.append(ProtectedFact("deadline", f"{day} {en_month}", pattern,
-                                   f"o prazo \u00e9 {day} de {month}", f"the deadline is {day} {en_month}"))
+        facts.append(_deadline_fact(*date.groups()))
     if re.search(r"nao defini.*orcamento.*(?:data de entrega|prazo).*linguagem", joined):
         facts.append(ProtectedFact("unknowns", "budget, deadline, programming language unspecified",
             r"(?:nao|not|haven't|yet to).*(?:defin|decid|finalis).*(?:orcamento|budget).*(?:entrega|prazo|date|deadline).*(?:linguagem|language)",
             "ainda n\u00e3o definiste or\u00e7amento, data de entrega nem linguagem de programa\u00e7\u00e3o",
             "you have not decided on a budget, delivery date or programming language"))
-    return ProjectRecallContract(project, tuple(facts), frozenset(re.findall(r"\b\d+\b", joined)), unresolved, tuple(originals))
+    return ProjectRecallContract(project, tuple(_apply_user_updates(facts, records)), frozenset(re.findall(r"\b\d+\b", joined)), unresolved, tuple(originals))

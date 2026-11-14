@@ -340,3 +340,132 @@ def test_uncertain_contract_never_reintroduces_an_obsolete_fact(tmp_path, update
     engine.memory.append_pair(update, "Understood.")
     result = engine.respond("What did I tell you about Atlas?")
     assert "reliably" in result
+
+
+@pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
+@pytest.mark.parametrize("fact,update,model_reply,current,obsolete", [
+    ("O projeto Arca e um inventario de equipamento. O orcamento e de 1250 euros.",
+     "No projeto Arca, corrigi o orcamento para 1500 euros.",
+     "Arca is an equipment inventory. The budget changed to 1500 euros. Want more details?",
+     "1500", "1250"),
+    ("O projeto Oficina e um inventario de equipamento. O prazo e 19 de junho.",
+     "No projeto Oficina, corrigi o prazo: agora e 26 de junho, nao 19 de junho.",
+     "Oficina is an equipment inventory, now due on 26 June. Anything else?", "26", "19"),
+    ("O projeto Tecido e uma aplicacao de gestao de regatas. Ainda nao comecei a implementar.",
+     "No projeto Tecido, ja comecei a implementar e terminei o primeiro modulo.",
+     "Tecido manages sailing regattas. You have started implementation. Want more details?",
+     None, None),
+])
+def test_fallback_uses_latest_explicit_update_not_the_obsolete_fact(tmp_path, language, fact, update, model_reply, current, obsolete):
+    engine, local, _ = build(tmp_path, language, [model_reply])
+    save(engine, fact)
+    engine.memory.append_pair(update, "Understood.")
+    result = engine.respond(f"What did I tell you about project {fact.split()[2]}?")
+    if current:
+        assert current in result and obsolete not in result
+    else:
+        assert "has started" in result if language == "en-GB" else "j\u00e1 come\u00e7ou" in result
+        assert "haven't started" not in result and "n\u00e3o come\u00e7aste" not in result
+    assert "?" not in result and "reliably" not in result and "seguran\u00e7a" not in result
+    assert len(local.calls) == 1
+
+
+def test_faithful_budget_correction_is_preserved(tmp_path):
+    reply = "Arca is an equipment inventory. The budget was 1250 euros; you corrected it to 1500 euros."
+    engine, _, _ = build(tmp_path, replies=[reply])
+    save(engine, "O projeto Arca e um inventario de equipamento. O orcamento e de 1250 euros.")
+    engine.memory.append_pair("No projeto Arca, corrigi o orcamento para 1500 euros.", "Understood.")
+    assert engine.respond("What did I tell you about Arca?") == reply
+
+
+@pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
+def test_immediate_unambiguous_progress_update_does_not_need_project_name(tmp_path, language):
+    engine, local, _ = build(tmp_path, language, ["Trilho is a notes application. Anything else?"])
+    fact = "O projeto Trilho e uma aplicacao de notas. Ainda nao comecei a implementar."
+    save(engine, fact)
+    engine.memory.append_pair("lembra-te que " + fact, "Saved.")
+    engine.memory.append_pair("Ja comecei a implementar e terminei o primeiro modulo.", "Understood.")
+    result = engine.respond("What did I tell you about Trilho?")
+    assert "has started" in result if language == "en-GB" else "j\u00e1 come\u00e7ou" in result
+    assert "primeiro modulo" in local.calls[-1]["messages"][-1]["content"]
+
+
+def test_progress_for_another_project_is_not_attached_to_the_requested_one(tmp_path):
+    engine, local, _ = build(tmp_path, replies=["Arca is an equipment inventory. Want more details?"])
+    save(engine, "O projeto Arca e um inventario de equipamento. Ainda nao comecei a implementar.")
+    engine.memory.append_pair("O projeto Cedro e uma aplicacao de notas.", "Understood.")
+    engine.memory.append_pair("Ja comecei a implementar e terminei o primeiro modulo.", "Understood.")
+    result = engine.respond("What did I tell you about Arca?")
+    assert "haven't started" in result
+    assert "primeiro modulo" not in local.calls[-1]["messages"][-1]["content"]
+
+
+def test_unsupported_budget_revision_drops_only_that_attribute(tmp_path):
+    engine, _, _ = build(tmp_path, replies=["Arca is an equipment inventory with a budget of 1250 euros."])
+    save(engine, "O projeto Arca e um inventario de equipamento. O orcamento e de 1250 euros.")
+    engine.memory.append_pair("No projeto Arca, corrigi o orcamento, mas ainda nao decidi o valor.", "Understood.")
+    result = engine.respond("What did I tell you about Arca?")
+    assert "inventory" in result and "1250" not in result and "reliably" not in result
+
+
+def test_later_denial_can_correct_an_earlier_progress_statement(tmp_path):
+    engine, _, _ = build(tmp_path, replies=["Tecido manages regattas. Want more details?"])
+    save(engine, "O projeto Tecido e uma aplicacao de gestao de regatas.")
+    engine.memory.append_pair("No projeto Tecido, ja comecei a implementar.", "Understood.")
+    engine.memory.append_pair("Enganei-me no projeto Tecido: ainda nao comecei a implementar.", "Understood.")
+    result = engine.respond("What did I tell you about Tecido?")
+    assert "haven't started" in result and "implementation has started" not in result
+
+
+@pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
+def test_successive_budget_corrections_and_stale_summary(tmp_path, language):
+    engine, _, _ = build(tmp_path, language, ["Arca is an equipment inventory. Anything else?"])
+    save(engine, "O projeto Arca e um inventario de equipamento. O orcamento e de 1250 euros.")
+    engine.memory.append_pair("No projeto Arca, corrigi o orcamento para 1500 euros.", "Understood.")
+    engine.memory.append_pair("No projeto Arca, ajustei o orcamento para 1700 euros.", "Understood.")
+    engine.long_term_memory.context_text = "O projeto Arca e um inventario de equipamento. O orcamento e de 1250 euros."
+    result = engine.respond("What did I tell you about Arca?")
+    assert "1700" in result and "1250" not in result and "1500" not in result
+
+
+def test_english_correction_updates_the_same_budget_attribute(tmp_path):
+    engine, _, _ = build(tmp_path, replies=["Kite is an equipment inventory. Anything else?"])
+    save(engine, "Project Kite is an equipment inventory. The budget is 1250 euros.")
+    engine.memory.append_pair("For project Kite, I corrected the budget to 1500 euros.", "Understood.")
+    result = engine.respond("What did I tell you about Kite?")
+    assert "1500" in result and "1250" not in result
+
+
+def test_uncertain_progress_does_not_turn_into_a_confirmed_started_state(tmp_path):
+    engine, _, _ = build(tmp_path, replies=["Tecido manages regattas. Anything else?"])
+    save(engine, "O projeto Tecido e uma aplicacao de gestao de regatas. Ainda nao comecei a implementar.")
+    engine.memory.append_pair("Se no projeto Tecido ja comecei a implementar? Ainda nao.", "Understood.")
+    result = engine.respond("What did I tell you about Tecido?")
+    assert "haven't started" in result
+
+
+def test_current_started_state_rejects_a_negated_model_paraphrase(tmp_path):
+    bad = "You mentioned that the Tecido project is a regatta management application, and you haven't yet started implementing it."
+    engine, _, _ = build(tmp_path, replies=[bad])
+    save(engine, "O projeto Tecido e uma aplicacao de gestao de regatas. Ainda nao comecei a implementar.")
+    engine.memory.append_pair("No projeto Tecido, ja comecei a implementar e terminei o primeiro modulo.", "Understood.")
+    result = engine.respond("What did I tell you about Tecido?")
+    assert result != bad and "implementation has started" in result.lower()
+
+
+def test_immediate_denial_can_correct_progress_without_repeating_the_name(tmp_path):
+    engine, local, _ = build(tmp_path, replies=["Tecido manages regattas. Anything else?"])
+    save(engine, "O projeto Tecido e uma aplicacao de gestao de regatas.")
+    engine.memory.append_pair("No projeto Tecido, ja comecei a implementar.", "Understood.")
+    engine.memory.append_pair("Enganei-me: ainda nao comecei a implementar.", "Understood.")
+    result = engine.respond("What did I tell you about Tecido?")
+    assert "haven't started" in result
+    assert "Enganei-me: ainda nao comecei" in local.calls[-1]["messages"][-1]["content"]
+
+
+def test_current_budget_cannot_coexist_with_an_old_composite_unknown_statement(tmp_path):
+    engine, _, _ = build(tmp_path, replies=["Brisa is a notes application. Anything else?"])
+    save(engine, "O projeto Brisa e uma aplicacao de notas. Ainda nao defini o orcamento, a data de entrega nem a linguagem de programacao.")
+    engine.memory.append_pair("No projeto Brisa, corrigi o orcamento para 1500 euros.", "Understood.")
+    result = engine.respond("What did I tell you about Brisa?")
+    assert "1500" in result and "not decided on a budget" not in result

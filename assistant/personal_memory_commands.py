@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 
 from assistant.personal_model import infer_category
 from assistant.core_profile import load_core_profile
+from assistant.project_recall_fidelity import is_project_update
 
 
 @dataclass
@@ -111,9 +112,14 @@ def recall_project_facts(engine, message: str) -> str | None:
                 and pattern.search(normalized(entry.description))):
             records.append(dict(source="PERSONAL_MODEL", id=entry.id, text=entry.description, date=entry.updated_at))
             personal_ids.append(entry.id)
-    for index, text in users:
+    for position, (index, text) in enumerate(users):
         norm = normalized(text)
-        if (historical_sources_allowed and pattern.search(norm) and "?" not in text and not any(fact in norm for fact in deleted)
+        previous = users[position - 1][1] if position else ""
+        implicit_update = (is_project_update(text) and not project_names(text)
+                           and not any(re.search(r"(?<!\w)" + re.escape(key) + r"(?!\w)", norm) for key in names)
+                           and pattern.search(normalized(previous))
+                           and len([key for key in names if re.search(r"(?<!\w)" + re.escape(key) + r"(?!\w)", normalized(previous))]) == 1)
+        if (historical_sources_allowed and (pattern.search(norm) or implicit_update) and "?" not in text and not any(fact in norm for fact in deleted)
                 and not re.match(r"^(?:o que|what|como|how|esquece|forget)\b", norm)):
             records.append(dict(source="CONVERSATION_HISTORY", turn_id=index, text=text))
             history_ids.append(index)
