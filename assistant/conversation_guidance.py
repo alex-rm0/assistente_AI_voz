@@ -11,6 +11,38 @@ from assistant.response_language import localize
 
 _DECLINE = r"nao quero falar|prefiro nao falar|nao me apetece falar|don't want to talk|do not want to talk|leave .{0,40} aside|not now"
 
+_PAUSE_QUESTIONS = (
+    r"(?:(?:por agora|agora|hoje),? )?(?:nao quero (?:mais )?perguntas|sem (?:mais )?perguntas|nao me facas (?:mais )?perguntas)"
+    r"(?: (?:por agora|agora|hoje|por favor))*|"
+    r"(?:(?:for now|please),? )?(?:i (?:don't|do not) want (?:any |any more |more )?questions|"
+    r"no (?:more )?questions|(?:don't|do not) ask (?:me )?(?:any |any more |more )?questions)"
+    r"(?: (?:for now|right now|today|please))*"
+)
+_RESUME_QUESTIONS = (
+    r"(?:(?:agora|ja) )?(?:podes (?:voltar a )?(?:fazer perguntas|perguntar)|faz-me (?:uma pergunta|perguntas))|"
+    r"(?:you can ask (?:me )?questions(?: again| now)?|ask me (?:a question|questions))"
+)
+
+
+def optional_question_constraint(message, history):
+    """Replay explicit user directives in the current conversation, not preferences."""
+    paused = False
+    for item in [*history, {"role": "user", "content": message}]:
+        if item.get("role") != "user":
+            continue
+        for clause in re.split(r"[.!?;\n]", normalize(str(item.get("content", ""))).replace("\u2019", "'")):
+            clause = clause.strip()
+            if re.fullmatch(_PAUSE_QUESTIONS, clause):
+                paused = True
+            elif re.fullmatch(_RESUME_QUESTIONS, clause):
+                paused = False
+    if not paused:
+        return ""
+    return ("OPTIONAL_QUESTIONS_PAUSED: The user explicitly asked for no questions for now. "
+            "Do not add optional conversational questions, even after a generic invitation to chat. "
+            "Only indispensable task clarifications remain allowed. Do not end the conversation or store a preference. "
+            "Resume optional questions only after the user explicitly permits them.")
+
 
 def _topic_terms(text):
     stop = {"quero", "falar", "sobre", "hoje", "agora", "prefiro", "apetece", "please",
@@ -46,6 +78,11 @@ def declined_topic_constraint(message, history):
 
 def guard_declined_curiosity(reply, message, history, instruction, language):
     """Fail closed only for optional interviewing, never task-required questions."""
+    paused = optional_question_constraint(message, history) or "OPTIONAL_QUESTIONS_PAUSED:" in instruction
+    optional = bool(instruction.strip() or is_open_invitation(message) or _personal_share(message)
+                    or optional_question_constraint(message, []))
+    if paused and optional and "?" in reply:
+        return "Of course. We can just chat." if language == "en-GB" else "Claro. Podemos s\u00f3 conversar."
     constraint = declined_topic_constraint(message, history)
     if not constraint and "DECLINED_TOPIC:" not in instruction:
         return reply
@@ -75,10 +112,12 @@ def social_wellbeing_reply(engine, message):
     if reply is None:
         return None
     history = engine._recent_conversation_history(message)
+    pause_history = engine.memory.load()[engine._conversation_segment_start:] if engine.presence.can_store_memory() else history
     assistants = [item.get("content", "") for item in history if item.get("role") == "assistant"]
     if assistants:
         reply = re.sub(r"^(?:Good morning|Good afternoon|Good evening|Bom dia|Boa tarde|Boa noite)\.\s*", "", reply)
-    if (not engine.presence.can_make_suggestions() or not _question_budget(history)
+    if (optional_question_constraint(message, pause_history)
+            or not engine.presence.can_make_suggestions() or not _question_budget(history)
             or (assistants and "?" in assistants[-1])):
         return reply
     english = engine.response_language == "en-GB"
@@ -220,6 +259,8 @@ def _question_goal(entry, history, personal_model):
 
 def grounded_guidance(message, history, memory, personal_model):
     """Use evidence only for an open invitation or the topic just shared."""
+    if optional_question_constraint(message, history):
+        return "", []
     share = _personal_share(message)
     if not is_open_invitation(message) and not share:
         return "", []
@@ -280,10 +321,11 @@ def question_discipline_guidance(engine, message):
     if engine.presence.can_store_memory():
         refusal_history = engine.memory.load()[engine._conversation_segment_start:]
     refusal = declined_topic_constraint(message, refusal_history)
+    pause = optional_question_constraint(message, refusal_history)
     session = engine._work_session
     busy = (session.active_task is not None or session.writing_context is not None
             or session.document_context is not None or engine.agent.has_pending_confirmation())
-    eligible = (engine.presence.can_make_suggestions() and not busy and _question_budget(history)
+    eligible = (engine.presence.can_make_suggestions() and not busy and not pause and _question_budget(history)
                 and (is_open_invitation(message) or _personal_share(message))
                 and not re.search(_DECLINE, normalize(message))
                 and not (refusal and is_open_invitation(message)))
@@ -305,7 +347,7 @@ def question_discipline_guidance(engine, message):
     return (instruction + "\nVary the phrasing and react to the person; do not repeat a stock line. "
             "If recent assistant turns already asked questions, acknowledge or respond without another optional interview question. "
             "Do not ask the user to explain an improvement they just said they cannot explain. " + evidence_rule
-            + ("\n" + refusal if refusal else "")), [], False
+            + ("\n" + refusal if refusal else "") + ("\n" + pause if pause else "")), [], False
 
 
 def unsupported_plan_claim(response, user_messages=()):

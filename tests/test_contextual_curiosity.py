@@ -443,3 +443,117 @@ def test_relaxed_question_guard_still_enforces_one_question():
     instruction = 'CONTEXTUAL_CURIOSITY:\nQUESTION_GOAL:{"source":"PERSONAL_MODEL","topic":"painting","gap":"appeal"}'
     reply = "Of course. What draws you to painting? Where did you learn?"
     assert guard_selected_question(reply, instruction, "en-GB") == "Of course."
+
+
+@pytest.mark.parametrize("language,message,raw", [
+    ("pt-PT", "Por agora nao quero perguntas. So me apetece estar um pouco a conversa.",
+     "Que bom ter um momento para conversa. Estas a passar bem hoje, tu?"),
+    ("en-GB", "I don't want any more questions for now. Let's just chat.",
+     "Of course. How was your day?"),
+])
+def test_explicit_no_questions_is_enforced_in_engine(tmp_path, language, message, raw):
+    engine, local = build(tmp_path, language)
+    local.replies = [raw]
+    result = engine.respond(message)
+    assert "?" not in result
+    assert len(local.calls) == 1
+    assert "OPTIONAL_QUESTIONS_PAUSED:" in local.calls[-1]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("language,pause,followup", [
+    ("pt-PT", "Nao quero mais perguntas por agora.", "Voltei do treino."),
+    ("en-GB", "No more questions for now.", "I got back from training."),
+])
+def test_question_pause_outlasts_recent_context_and_generic_invitation(tmp_path, language, pause, followup):
+    engine, local = build(tmp_path, language)
+    engine.memory.append_pair(pause, "Understood.")
+    for _ in range(5):
+        engine.memory.append_pair("Certo.", "Understood.")
+    local.replies = ["How was training?", "What draws you to painting?"]
+    assert "?" not in engine.respond(followup)
+    assert "?" not in engine.respond("Quero conversar um pouco.")
+    assert all("OPTIONAL_QUESTIONS_PAUSED:" in c["messages"][0]["content"] for c in local.calls)
+
+
+@pytest.mark.parametrize("pause,reopen", [
+    ("Nao quero perguntas.", "Agora podes voltar a fazer perguntas."),
+    ("Sem perguntas por agora.", "Ja podes perguntar."),
+    ("I don't want questions for now.", "You can ask me questions again."),
+    ("Please don't ask me questions.", "Ask me a question."),
+])
+def test_pause_ends_only_on_explicit_user_reopening(tmp_path, pause, reopen):
+    engine, _ = build(tmp_path)
+    engine.memory.append_pair(pause, "Understood.")
+    engine.memory.append_pair("Quero conversar um pouco.", "Of course.")
+    assert "OPTIONAL_QUESTIONS_PAUSED:" in engine._presence_question_discipline_instruction("Quero conversar.", "GENERAL_CONVERSATION")
+    engine.memory.append_pair(reopen, "Understood.")
+    instruction = engine._presence_question_discipline_instruction("Quero conversar.", "GENERAL_CONVERSATION")
+    assert "OPTIONAL_QUESTIONS_PAUSED:" not in instruction
+    assert "CONTEXTUAL_CURIOSITY:" in instruction
+
+
+@pytest.mark.parametrize("message", [
+    'Explica a frase "Nao quero perguntas".',
+    "A Ana disse que nao quer perguntas.",
+    "I don't want questions about painting.",
+    "Nao quero perguntas sobre pintura.",
+    "I don't know the answer to that question.",
+])
+def test_non_global_or_quoted_refusal_does_not_pause_all_questions(tmp_path, message):
+    engine, _ = build(tmp_path)
+    engine.memory.append_pair(message, "Understood.")
+    assert "OPTIONAL_QUESTIONS_PAUSED:" not in engine._presence_question_discipline_instruction("just chat", "GENERAL_CONVERSATION")
+
+
+def test_assistant_cannot_reopen_questions_for_user(tmp_path):
+    engine, _ = build(tmp_path)
+    engine.memory.append_pair("No more questions for now.", "You can ask me questions again.")
+    engine.memory.append_pair("Ainda nao podes fazer perguntas.", "Understood.")
+    assert "OPTIONAL_QUESTIONS_PAUSED:" in engine._presence_question_discipline_instruction("just chat", "GENERAL_CONVERSATION")
+
+
+@pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
+def test_paused_questions_do_not_change_required_email_workflow(tmp_path, language):
+    engine, local = build(tmp_path, language)
+    engine.memory.append_pair("Por agora nao quero perguntas.", "Understood.")
+    reply = engine.respond("vamos escrever um mail")
+    assert "?" in reply and engine._active_task_context is not None
+    assert local.calls == []
+    engine.respond("e para o Joao")
+    assert engine.get_last_turn_telemetry()["selected_path"] == "TASK_CONTINUATION"
+    assert local.calls == []
+
+
+def test_question_pause_does_not_block_task_clarification_in_composer():
+    from assistant.response_composer import ComposerRequest, ResponseComposer
+    history = [{"role": "user", "content": "No more questions for now."}]
+    question = "When is the exam?"
+    composer = ResponseComposer(SimpleNamespace(chat=lambda *a, **kw: question))
+    assert composer.compose(ComposerRequest(intent="clarifying_question", user_message="Help me plan my study.",
+        history=history, response_language="en-GB")) == question
+    assert composer.compose(ComposerRequest(intent="conversation", user_message="Help me prepare for an exam.",
+        history=history, response_language="en-GB")) == question
+
+
+def test_social_checkin_does_not_override_question_pause(tmp_path):
+    engine, local = build(tmp_path)
+    engine.memory.append_pair("No more questions for now.", "Understood.")
+    reply = engine.respond("How are you?")
+    assert "?" not in reply and local.calls == []
+
+
+def test_clear_conversation_removes_question_pause(tmp_path):
+    engine, _ = build(tmp_path)
+    engine.memory.append_pair("No more questions for now.", "Understood.")
+    engine.clear_conversation()
+    instruction = engine._presence_question_discipline_instruction("just chat", "GENERAL_CONVERSATION")
+    assert "OPTIONAL_QUESTIONS_PAUSED:" not in instruction
+    assert "CONTEXTUAL_CURIOSITY:" in instruction
+
+
+def test_paused_question_guard_preserves_good_acknowledgement():
+    from assistant.response_composer import ComposerRequest, ResponseComposer
+    reply = "A quiet moment sounds good."
+    composer = ResponseComposer(SimpleNamespace(chat=lambda *a, **kw: reply))
+    assert composer.compose(ComposerRequest(intent="conversation", user_message="Let's just chat.",
+        history=[{"role": "user", "content": "No more questions for now."}], response_language="en-GB")) == reply

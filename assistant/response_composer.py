@@ -10,6 +10,7 @@ from assistant.conversation_guidance import (
     declined_topic_constraint,
     guard_declined_curiosity,
     guard_selected_question,
+    optional_question_constraint,
     question_goal_anchor,
 )
 from assistant.event_grounding import current_event
@@ -237,6 +238,9 @@ class ResponseComposer:
             refusal = declined_topic_constraint(request.user_message, request.history)
             if refusal and "DECLINED_TOPIC:" not in system_prompt:
                 system_prompt += "\n\n" + refusal
+            pause = optional_question_constraint(request.user_message, request.history)
+            if pause and "OPTIONAL_QUESTIONS_PAUSED:" not in system_prompt:
+                system_prompt += "\n\n" + pause
         if event is not None:
             system_prompt += "\n\n" + event.instruction(request.response_language)
 
