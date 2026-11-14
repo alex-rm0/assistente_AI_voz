@@ -511,7 +511,9 @@ def _representation_intent(raw_message: str, normalized: str) -> RepresentationI
     added = extract_added_alternatives(raw_message)
     if added:
         return RepresentationIntent(present=True, action="add_alternatives", style="", confidence=0.85, evidence="added_alternatives")
-    style = _representation_style(normalized)
+    # A labelled project name is an entity, not a requested display style.
+    style_text = re.sub(r"\b(?:projeto|projecto|project)\s+[\"'\u00ab\u201c]?(?!de\b|do\b|da\b|um\b|uma\b|the\b|a\b|meu\b|my\b)[\w.-]+", "", normalized)
+    style = _representation_style(style_text)
 
     if contains_any_phrase(normalized, _REPRESENTATION_SHOW_REASONING_PHRASES):
         return RepresentationIntent(present=True, action="show_reasoning", style=style, confidence=0.85, evidence="reasoning_visibility")
@@ -547,7 +549,7 @@ def _representation_intent(raw_message: str, normalized: str) -> RepresentationI
         return RepresentationIntent(present=True, action="ordering", style=style, confidence=0.8, evidence="ordering")
     if contains_any_phrase(normalized, _REPRESENTATION_VISUAL_PHRASES):
         return RepresentationIntent(present=True, action="increase_visual_structure", style=style, confidence=0.75, evidence="increase_visual_structure")
-    if style and _style_word_is_negated(normalized, style):
+    if style and _style_word_is_negated(style_text, style):
         return RepresentationIntent(present=True, action="rejected_style", style=style, confidence=0.85, evidence="rejected_style")
     if style:
         return RepresentationIntent(present=True, action="requested_style", style=style, confidence=0.8, evidence="requested_style")

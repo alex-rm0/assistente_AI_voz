@@ -6,6 +6,8 @@ prove read-only behavior explicitly)."""
 
 from __future__ import annotations
 
+import pytest
+
 from assistant.conversation import ActiveTaskContext, WorkSession
 from assistant.interaction_interpreter import (
     COMPARISON_AMBIGUOUS,
@@ -452,3 +454,46 @@ def test_interpreter_mantem_te_placement_is_not_read_as_keep_visible() -> None:
     interp = interpret("mantém-te aqui, para a esquerda")
 
     assert interp.attention.present is False
+
+
+@pytest.mark.parametrize("question", [
+    "O que ja te contei sobre o projeto Mapa?",
+    "Lembras-te do projeto Lista?",
+    "O que ja te disse sobre o projeto Tabela?",
+    "What did I tell you about project Matriz?",
+    'Lembras-te do projeto "Mapa"?',
+    "Lembras-te do projecto Cart\u00f5es?",
+])
+def test_project_names_are_not_representation_requests(question):
+    assert not interpret(question).representation.present
+
+
+@pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
+@pytest.mark.parametrize("name", ["Mapa", "Lista", "Tabela", "Matriz", "Cart\u00f5es"])
+def test_project_style_name_reaches_actual_memory_recall(tmp_path, language, name):
+    from tests.test_project_fact_recall import build, save
+
+    reply = (f"O {name} \u00e9 uma aplica\u00e7\u00e3o de notas, como me contaste." if language == "pt-PT"
+             else f"{name} is a notes application.")
+    engine, local, cloud = build(tmp_path, language, [reply])
+    save(engine, f"O projeto {name} e uma aplicacao de notas.")
+    result = engine.respond(f"O que ja te contei sobre o projeto {name}?")
+    trace = engine.get_last_turn_telemetry()
+    assert trace["selected_path"] == "MEMORY_RECALL"
+    assert "PERSONAL_MODEL" in trace["grounding_sources"]
+    assert trace["llm_calls"] == 1 and trace["tools_used"] == []
+    assert len(local.calls) == 1 and cloud.calls == []
+    assert name in result
+
+
+@pytest.mark.parametrize("message,style", [
+    ("faz um mapa do projeto Pinho", "mind_map"),
+    ("mostra o projeto Mapa em lista", "list"),
+    ("mostra em tabela o projeto Lista", "table"),
+    ("Lembras-te do projeto Mapa? Mostra em cartoes.", "cards"),
+    ("Nao mudes o projeto Mapa; faz um mapa do projeto Pinho", "mind_map"),
+    ("lista", "list"),
+])
+def test_real_representation_requests_still_work_with_project_references(message, style):
+    intent = interpret(message).representation
+    assert intent.present and intent.action == "requested_style" and intent.style == style
