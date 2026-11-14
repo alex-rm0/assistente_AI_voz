@@ -686,3 +686,51 @@ def test_specialisation_still_needs_matching_evidence(tmp_path, fact, reply):
     assert result != reply and "rowing" not in result
     if "de vela" not in fact:
         assert "sailing" not in result
+
+
+@pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
+@pytest.mark.parametrize("name", ["Maria Joana da Silva", "Ana-Maria d'\u00c1vila", "Jo\u00e3o Lu\u00eds de Sousa e Silva"])
+def test_full_responsible_name_survives_fallback(tmp_path, language, name):
+    engine, local, _ = build(tmp_path, language, ["Palco is a portal for event registrations."])
+    save(engine, f"O projeto Palco e um portal de inscricoes em eventos. A responsavel e {name}.")
+    result = engine.respond("What did I tell you about Palco?")
+    assert name in result and len(local.calls) == 1
+    assert "source=" not in result and "confidence" not in result
+
+
+def test_english_source_full_name_with_apostrophe_is_not_truncated(tmp_path):
+    engine, _, _ = build(tmp_path, replies=["Palco is a portal for event registrations."])
+    save(engine, "Project Palco is a portal for event registrations. The person responsible is Mary Jane O'Connor.")
+    assert "Mary Jane O'Connor" in engine.respond("What did I tell you about Palco?")
+
+
+@pytest.mark.parametrize("ending", [
+    ". A validacao do projeto Palco ainda nao terminou.",
+    " e a validacao do projeto Palco ainda nao terminou.",
+    ", com M, nao Mariana.",
+])
+def test_full_name_extraction_stops_before_other_information(tmp_path, ending):
+    name = "Maria Joana da Silva"
+    engine, local, _ = build(tmp_path, replies=["I don't recall those details."])
+    save(engine, "O projeto Palco e um portal de inscricoes em eventos. A responsavel e " + name + ending)
+    result = engine.respond("What did I tell you about Palco?")
+    assert name in result and "Mariana" not in result and "com M" not in result
+    from assistant.project_recall_fidelity import build_contract
+    contract = build_contract("Palco", [{"text": "A responsavel e " + name + ending}])
+    assert next(f.value for f in contract.facts if f.kind == "responsible") == name
+    assert len(local.calls) == 1
+
+
+def test_another_full_name_with_the_same_first_name_is_not_accepted(tmp_path):
+    bad = "Palco is a portal for event registrations, led by Maria Ana da Silva."
+    engine, _, _ = build(tmp_path, replies=[bad])
+    save(engine, "O projeto Palco e um portal de inscricoes em eventos. A responsavel e Maria Joana da Silva.")
+    result = engine.respond("What did I tell you about Palco?")
+    assert "Maria Joana da Silva" in result and "Maria Ana da Silva" not in result
+
+
+def test_faithful_full_name_response_keeps_its_natural_wording(tmp_path):
+    reply = "Palco is a portal for event registrations, led by Maria Joana da Silva."
+    engine, _, _ = build(tmp_path, replies=[reply])
+    save(engine, "O projeto Palco e um portal de inscricoes em eventos. A responsavel e Maria Joana da Silva.")
+    assert engine.respond("What did I tell you about Palco?") == reply

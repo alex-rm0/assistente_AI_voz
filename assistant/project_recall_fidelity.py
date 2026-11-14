@@ -305,12 +305,17 @@ def build_contract(project: str, records: list[dict]) -> ProjectRecallContract:
     for source, kind, pattern, pt, en, contradiction in _STATES:
         if re.search(source, joined):
             facts.append(ProtectedFact(kind, en, pattern, pt, en, contradiction))
-    name_pattern = r"(?:respons[a\u00e1]vel (?:[e\u00e9]|is)|person responsible is) (?:a |o )?([\w-]+)"
+    name_pattern = (
+        r"(?:respons[a\u00e1]vel (?:[e\u00e9]|is)|person responsible is) (?:a |o )?([^\n.,;:!?()]+?)"
+        r"(?=\s+(?:e|and)\s+(?:a|o|the)\b|\s+(?:com|with)\s+(?:an? )?[^\W\d_]\b|[\n.,;:!?()]|$)"
+    )
     name = re.search(name_pattern, "\n".join(originals), re.I)
     if name:
-        value = name.group(1)
-        facts.append(ProtectedFact("responsible", value, r"\b" + re.escape(_normal(value)) + r"\b",
-                                   f"a pessoa respons\u00e1vel \u00e9 {value}", f"the person responsible is {value}"))
+        value = " ".join(name.group(1).strip(' \t"\u00ab\u00bb\u201c\u201d').split())
+        if value:
+            pattern = r"\b" + r"\s+".join(re.escape(_normal(word)) for word in value.split()) + r"\b"
+            facts.append(ProtectedFact("responsible", value, pattern,
+                                       f"a pessoa respons\u00e1vel \u00e9 {value}", f"the person responsible is {value}"))
     budgets = list(re.finditer(r"(?:orcamento|budget)(?: e| is)?(?: de| of)? (\d+) (?:euros|eur)\b", joined))
     budget = budgets[-1] if budgets else None
     if budget:
