@@ -23,6 +23,7 @@ class ProtectedFact:
     pt: str
     en: str
     contradiction: str = "(?!)"
+    detail: str = ""
 
 
 # Closed bilingual vocabulary: no open-ended translation of personal evidence.
@@ -34,6 +35,12 @@ _PURPOSES = (
     (r"catalogo de fotografias|photograph\w* catalog(?:ue)?|catalog(?:ue)? of photo\w*", "photographs", "catalogar fotografias", "catalogue photographs"),
     (r"diario de viagens|travel diary", "travel_diary", "manter um di\u00e1rio de viagens", "keep a travel diary"),
     (r"aplicacao de notas|note(?:s|-taking)? (?:app|application)|application for (?:taking )?notes", "notes", "organizar notas", "organise notes"),
+)
+
+# These are the two specialisations already checked by the guard, not new domains.
+_REGATTA_DETAILS = (
+    (r"\b(?:regatas? de vela|sailing (?:regattas?|races?)|sailboat races?)\b", "sailing", "gerir regatas de vela", "manage sailing regattas"),
+    (r"\b(?:regatas? de remo|rowing (?:regattas?|races?))\b", "rowing", "gerir regatas de remo", "manage rowing regattas"),
 )
 
 _STATES = (
@@ -180,7 +187,7 @@ class ProjectRecallContract:
     retired_purposes: frozenset[str] = frozenset()
 
     def context(self) -> list[dict[str, str]]:
-        return [dict(kind=f.kind, value=f.value) for f in self.facts]
+        return [dict(kind=f.kind, value=f.value, **({"detail": f.detail} if f.detail else {})) for f in self.facts]
 
     def check(self, reply: str, *, require_all: bool = True) -> tuple[str, ...]:
         text = _normal(reply)
@@ -218,8 +225,11 @@ class ProjectRecallContract:
         if any(f.kind == "implementation" and "haven't" in f.value for f in self.facts) and re.search(
                 r"(?:you (?:have )?(?:started|begun)|ja comecaste).*implement", text):
             reasons.append("implementation_contradiction")
-        if purpose and purpose.value == "regattas" and re.search(r"waterway|water management|sailing|rowing|vias navegaveis|\b(?:rios|vela|remo)\b", text):
-            reasons.append("unsupported_domain_detail")
+        if purpose and purpose.value == "regattas":
+            if (re.search(r"waterway|water management|vias navegaveis|\brios\b", text)
+                    or any(re.search(pattern, text) and detail != purpose.detail
+                           for pattern, detail, _, _ in _REGATTA_DETAILS)):
+                reasons.append("unsupported_domain_detail")
         if any(f.kind == "next_step" for f in self.facts) and re.search(r"dificuldade|difficulty|struggling", text):
             reasons.append("unsupported_personal_inference")
         return tuple(dict.fromkeys(reasons))
@@ -280,7 +290,13 @@ def build_contract(project: str, records: list[dict]) -> ProjectRecallContract:
         matches = [(m.start(), item) for item in _PURPOSES for m in re.finditer(item[0], positive)]
         if matches:
             _, (pattern, value, pt, en) = max(matches, key=lambda match: match[0])
-            purpose = ProtectedFact("purpose", value, pattern, pt, en)
+            detail = ""
+            if value == "regattas":
+                for detail_pattern, detail_value, detail_pt, detail_en in _REGATTA_DETAILS:
+                    if re.search(detail_pattern, positive):
+                        pattern, detail, pt, en = detail_pattern, detail_value, detail_pt, detail_en
+                        break
+            purpose = ProtectedFact("purpose", value, pattern, pt, en, detail=detail)
         elif re.search(r"mudei o objetivo|changed (?:its|the) (?:purpose|objective)|agora trata|now handles", positive):
             if purpose:
                 retired_purposes.add(purpose.value)

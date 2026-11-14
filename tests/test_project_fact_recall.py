@@ -636,3 +636,53 @@ def test_project_called_exame_is_not_the_academic_topic(tmp_path):
     engine.respond("Lembras-te do projeto Exame?")
     assert "PERSONAL_MODEL" in engine.get_last_turn_telemetry()["grounding_sources"]
     assert len(local.calls) == 1
+
+
+@pytest.mark.parametrize("language,fact,reply", [
+    ("pt-PT", "O projeto Vela e uma aplicacao de gestao de regatas de vela.",
+     "O Vela ajuda a gerir regatas de vela."),
+    ("en-GB", "O projeto Vela e uma aplicacao de gestao de regatas de vela.",
+     "Vela is an application for managing sailing regattas."),
+    ("en-GB", "O projeto Largada e uma aplicacao de gestao de regatas de remo.",
+     "Largada is an application for managing rowing races."),
+    ("pt-PT", "Project Largada is an application for managing rowing regattas.",
+     "O Largada serve para gerir regatas de remo."),
+])
+def test_supported_regatta_specialisation_is_preserved(tmp_path, language, fact, reply):
+    engine, local, cloud = build(tmp_path, language, [reply])
+    save(engine, fact)
+    project = fact.split()[2] if fact.startswith("O ") else fact.split()[1]
+    result = engine.respond(f"What did I tell you about project {project}?")
+    assert result == reply
+    assert len(local.calls) == 1 and not cloud.calls
+
+
+@pytest.mark.parametrize("language,expected", [("pt-PT", "regatas de vela"), ("en-GB", "sailing regattas")])
+def test_fallback_keeps_the_confirmed_specialisation(tmp_path, language, expected):
+    engine, _, _ = build(tmp_path, language, ["Vela is a regatta application. Anything else?"])
+    save(engine, "O projeto Vela e uma aplicacao de gestao de regatas de vela.")
+    result = engine.respond("What did I tell you about Vela?")
+    assert expected in result and "?" not in result
+
+
+@pytest.mark.parametrize("language,reply", [
+    ("pt-PT", "O Vela ajuda a gerir regatas."),
+    ("en-GB", "Vela is a regatta management application."),
+])
+def test_project_name_is_not_itself_a_regatta_specialisation(tmp_path, language, reply):
+    engine, _, _ = build(tmp_path, language, [reply])
+    save(engine, "O projeto Vela e uma aplicacao de gestao de regatas.")
+    assert engine.respond("What did I tell you about Vela?") == reply
+
+
+@pytest.mark.parametrize("fact,reply", [
+    ("O projeto Vela e uma aplicacao de gestao de regatas.", "Vela manages sailing regattas."),
+    ("O projeto Vela e uma aplicacao de gestao de regatas de vela.", "Vela manages rowing regattas."),
+])
+def test_specialisation_still_needs_matching_evidence(tmp_path, fact, reply):
+    engine, _, _ = build(tmp_path, replies=[reply])
+    save(engine, fact)
+    result = engine.respond("What did I tell you about Vela?")
+    assert result != reply and "rowing" not in result
+    if "de vela" not in fact:
+        assert "sailing" not in result
