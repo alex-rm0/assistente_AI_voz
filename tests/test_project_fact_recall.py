@@ -339,7 +339,11 @@ def test_uncertain_contract_never_reintroduces_an_obsolete_fact(tmp_path, update
     save(engine)
     engine.memory.append_pair(update, "Understood.")
     result = engine.respond("What did I tell you about Atlas?")
-    assert "reliably" in result
+    assert "architecture is designed" not in result
+    if "arquitetura" in update:
+        assert "regattas" in result and "reliably" not in result
+    else:
+        assert "reliably" in result
 
 
 @pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
@@ -469,3 +473,103 @@ def test_current_budget_cannot_coexist_with_an_old_composite_unknown_statement(t
     engine.memory.append_pair("No projeto Brisa, corrigi o orcamento para 1500 euros.", "Understood.")
     result = engine.respond("What did I tell you about Brisa?")
     assert "1500" in result and "not decided on a budget" not in result
+
+
+@pytest.mark.parametrize("language,fact,update,reply", [
+    ("pt-PT", "O projeto Vargem serve para desenhar jardins acessiveis a pessoas com mobilidade reduzida.",
+     "No Vargem, ja terminei o levantamento do terreno e falta desenhar os percursos.",
+     "O Vargem procura tornar os jardins acess\u00edveis. J\u00e1 fizeste o levantamento do terreno; falta desenhar os percursos."),
+    ("en-GB", "O projeto Vargem serve para desenhar jardins acessiveis a pessoas com mobilidade reduzida.",
+     "No Vargem, ja terminei o levantamento do terreno e falta desenhar os percursos.",
+     "Vargem is about designing accessible gardens for people with reduced mobility. You've completed the site survey and still need to draw the pathways."),
+    ("pt-PT", "O projeto Saldo e uma aplicacao de faturacao para pequenas associacoes.",
+     "No Saldo, ainda nao defini o prazo.",
+     "O Saldo ajuda pequenas associa\u00e7\u00f5es com a fatura\u00e7\u00e3o. Ainda n\u00e3o definiste um prazo."),
+    ("en-GB", "O projeto Saldo e uma aplicacao de faturacao para pequenas associacoes.",
+     "No Saldo, ainda nao defini o prazo.",
+     "Saldo is an invoicing application for small associations, with no deadline set yet."),
+    ("en-GB", "O projeto Caderno e um bloco digital de apontamentos.",
+     "No Caderno, ainda estou a decidir por onde comecar.",
+     "Caderno is your digital notebook. You're still deciding where to begin."),
+    ("en-GB", "O projeto Caderno e um bloco digital de apontamentos.",
+     "No Caderno, ainda estou a decidir por onde comecar.",
+     "Caderno is a note-taking application. You're still deciding where to begin."),
+    ("en-GB", "O projeto Dobra serve para ensinar dobragens de papel a adultos.",
+     "No Dobra, ainda estou a preparar as primeiras atividades.",
+     "Dobra is about teaching paper folding to adults. You're still preparing the first activities."),
+])
+def test_unknown_domain_does_not_erase_a_useful_natural_paraphrase(tmp_path, language, fact, update, reply):
+    engine, local, _ = build(tmp_path, language, [reply])
+    save(engine, fact)
+    engine.memory.append_pair(update, "Understood.")
+    result = engine.respond(f"What did I tell you about project {fact.split()[2]}?")
+    assert result == reply
+    assert len(local.calls) == 1
+
+
+@pytest.mark.parametrize("language,reply", [
+    ("pt-PT", "O Margem serve para organizar notas. O or\u00e7amento ainda est\u00e1 por decidir."),
+    ("en-GB", "Margem is a notes application. You haven't decided on its budget yet."),
+])
+def test_uncertain_budget_does_not_make_the_project_purpose_uncertain(tmp_path, language, reply):
+    engine, _, _ = build(tmp_path, language, [reply])
+    save(engine, "O projeto Margem e uma aplicacao de notas.")
+    engine.memory.append_pair("No projeto Margem, talvez reserve 3000 euros, mas ainda nao decidi.", "Understood.")
+    result = engine.respond("What did I tell you about Margem?")
+    assert "reliably" not in result and "seguran\u00e7a" not in result
+    assert "notas" in result if language == "pt-PT" else "notes" in result
+    assert "3000" not in result
+
+
+def test_tentative_amount_cannot_become_a_confirmed_budget(tmp_path):
+    engine, _, _ = build(tmp_path, replies=["Margem is a notes application. Its budget is 3000 euros."])
+    save(engine, "O projeto Margem e uma aplicacao de notas.")
+    engine.memory.append_pair("No projeto Margem, talvez reserve 3000 euros, mas ainda nao decidi.", "Understood.")
+    result = engine.respond("What did I tell you about Margem?")
+    assert "notes" in result and "Its budget is 3000" not in result and "reliably" not in result
+
+
+def test_unknown_domain_retains_good_content_without_followup_or_invented_emotion(tmp_path):
+    useful = "O Caderno \u00e9 o teu bloco digital de apontamentos."
+    engine, local, _ = build(tmp_path, "pt-PT", [useful + " Est\u00e1s a ter dificuldade em decidir por onde come\u00e7ar. Queres ajuda?"])
+    save(engine, "O projeto Caderno e um bloco digital de apontamentos.")
+    engine.memory.append_pair("No Caderno, ainda estou a decidir por onde comecar.", "Understood.")
+    result = engine.respond("O que ja te contei sobre o Caderno?")
+    assert result == useful
+    assert len(local.calls) == 1
+
+
+def test_unknown_domain_still_rejects_an_invented_number_without_erasing_good_sentence(tmp_path):
+    useful = "Vargem is about accessible garden design."
+    engine, _, _ = build(tmp_path, replies=[useful + " The budget is 9000 euros."])
+    save(engine, "O projeto Vargem serve para desenhar jardins acessiveis.")
+    assert engine.respond("What did I tell you about Vargem?") == useful
+
+
+@pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
+def test_unknown_domain_fallback_can_still_use_a_known_unset_deadline(tmp_path, language):
+    fact = "O projeto Saldo e uma aplicacao de faturacao para pequenas associacoes."
+    engine, _, _ = build(tmp_path, language, [fact])
+    save(engine, fact)
+    engine.memory.append_pair("No Saldo, ainda nao defini o prazo.", "Understood.")
+    result = engine.respond("What did I tell you about Saldo?")
+    assert "reliably" not in result and "seguran\u00e7a" not in result
+    assert "data de entrega" in result if language == "pt-PT" else "delivery date" in result
+    assert fact not in result
+
+
+@pytest.mark.parametrize("language,reply", [
+    ("pt-PT", "Pelo que me contaste, o Zeta envolve espectroscopia Raman."),
+    ("en-GB", "Zeta concerns Raman spectroscopy."),
+])
+def test_unrecognised_domain_keeps_its_named_reference_without_forcing_a_template(tmp_path, language, reply):
+    engine, _, _ = build(tmp_path, language, [reply])
+    save(engine, "O projeto Zeta trabalha com espectroscopia Raman.")
+    assert engine.respond("What did I tell you about Zeta?") == reply
+
+
+def test_filter_does_not_keep_a_confirmation_of_a_removed_invention(tmp_path):
+    useful = "Vargem is about accessible garden design."
+    engine, _, _ = build(tmp_path, replies=[useful + " The budget is 9000 euros. It has been confirmed."])
+    save(engine, "O projeto Vargem serve para desenhar jardins acessiveis.")
+    assert engine.respond("What did I tell you about Vargem?") == useful

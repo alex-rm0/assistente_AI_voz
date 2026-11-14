@@ -66,6 +66,38 @@ _MONTHS = "janeiro fevereiro marco abril maio junho julho agosto setembro outubr
 _EN_MONTHS = "January February March April May June July August September October November December".split()
 _REVISION = r"\b(?:corrig\w*|alter\w*|ajust\w*|revis\w*|correct\w*|chang\w*|updat\w*|agora|now)\b"
 _STARTED = r"(?:ja (?:comecei|comecaste)|(?:i|you|we|it) (?:have |has |already )?(?:started|begun)|(?:i've|you've) (?:already )?(?:started|begun)).*implement"
+_ATTRIBUTE_LABELS = {"budget": r"orcamento|budget|\beuros\b|\beur\b",
+                     "deadline": r"prazo|deadline|data de entrega|delivery date",
+                     "architecture": r"arquitetura|architecture"}
+_HEDGED = r"talvez|maybe|perhaps|tentative|unconfirm|uncertain|por (?:confirmar|decidir)|nao (?:esta |foi |esta ainda )?(?:confirm|decid|defin|desenh)|(?:not|haven't|hasn't).*(?:decid|confirm|defin|design)|yet to (?:decid|confirm|defin)|still (?:undecided|uncertain)|no (?:budget|deadline|delivery date) (?:is |has been )?(?:set|defined)"
+
+
+def _uncertainty_scope(texts: list[str]) -> tuple[bool, set[str]]:
+    purpose_uncertain, attributes = False, set()
+    for text in texts:
+        for clause in re.split(r"[.;!?\n]", text):
+            if re.search(r"arquitetura.*nao.*desenh|architecture.*not.*designed", clause):
+                attributes.add("architecture")
+            if not re.search(_HEDGED, clause) and not re.search(r"\b(?:possivelmente|might|could)\b", clause):
+                continue
+            fields = {kind for kind, pattern in _ATTRIBUTE_LABELS.items() if re.search(pattern, clause)}
+            attributes.update(fields)
+            if not fields and (any(re.search(item[0], clause) for item in _PURPOSES)
+                               or re.search(r"seja|sirva|might be|could be", clause)):
+                purpose_uncertain = True
+    return purpose_uncertain, attributes
+
+
+def _named_references(records: tuple[str, ...], project: str) -> set[str]:
+    excluded = {_normal(project), "project", "projeto", "projecto", "eur", *_MONTHS,
+                *(month.lower() for month in _EN_MONTHS)}
+    names = set()
+    for record in records:
+        for sentence in re.split(r"[.!?\n]", record):
+            words = re.findall(r"\b[^\W\d_][\w-]{2,}\b", sentence)
+            names.update(_normal(word) for word in words[1:]
+                         if word[0].isupper() and _normal(word) not in excluded)
+    return names
 
 
 def is_project_update(text: str) -> bool:
@@ -87,11 +119,10 @@ def _deadline_fact(day: str, month: str) -> ProtectedFact:
 
 
 def _uncertain_attribute(kind: str) -> ProtectedFact:
-    pt, en = (("o or\u00e7amento foi revisto, mas o valor atual est\u00e1 por confirmar",
-               "the budget has been revised, but its current amount is unconfirmed") if kind == "budget" else
-              ("o prazo foi revisto, mas a data atual est\u00e1 por confirmar",
-               "the deadline has been revised, but its current date is unconfirmed"))
-    return ProtectedFact(kind, "unconfirmed", r"(?:confirm|uncertain|revis)", pt, en)
+    pt, en = {"budget": ("o valor atual do or\u00e7amento est\u00e1 por confirmar", "the current budget is unconfirmed"),
+              "deadline": ("a data de entrega atual est\u00e1 por confirmar", "the current delivery date is unconfirmed"),
+              "architecture": ("o estado da arquitetura est\u00e1 por confirmar", "the architecture's status is unconfirmed")}[kind]
+    return ProtectedFact(kind, "unconfirmed", _HEDGED, pt, en)
 
 
 def _apply_user_updates(facts: list[ProtectedFact], records: list[dict]) -> list[ProtectedFact]:
@@ -146,15 +177,16 @@ class ProjectRecallContract:
     numbers: frozenset[str] = frozenset()
     unresolved: bool = False
     original_records: tuple[str, ...] = ()
+    retired_purposes: frozenset[str] = frozenset()
 
     def context(self) -> list[dict[str, str]]:
         return [dict(kind=f.kind, value=f.value) for f in self.facts]
 
-    def check(self, reply: str) -> tuple[str, ...]:
+    def check(self, reply: str, *, require_all: bool = True) -> tuple[str, ...]:
         text = _normal(reply)
         reasons = []
-        if self.unresolved or not any(f.kind == "purpose" for f in self.facts):
-            return ("unsupported_domain",)
+        if self.unresolved:
+            return ("unconfirmed_purpose",)
         if set(re.findall(r"\b\d+\b", text)) - self.numbers:
             reasons.append("unsupported_number")
         if re.search(r"\b(?:alterei|mudei|entreguei|comecei|i (?:have |had )?(?:changed|delivered|started)|i've (?:changed|delivered|started))\b", text):
@@ -166,29 +198,67 @@ class ProjectRecallContract:
         if any(len(record) > 32 and _normal(record) in text for record in self.original_records):
             reasons.append("literal_record")
         for fact in self.facts:
-            if not re.search(fact.pattern, text) or re.search(fact.contradiction, text):
+            if fact.value == "unconfirmed":
+                clauses = [clause for clause in re.split(r"[.;!?\n]", text)
+                           if re.search(_ATTRIBUTE_LABELS[fact.kind], clause)]
+                if any(not re.search(_HEDGED, clause) for clause in clauses):
+                    reasons.append(fact.kind)
+            elif (require_all and not re.search(fact.pattern, text)) or re.search(fact.contradiction, text):
                 reasons.append(fact.kind)
-        purpose = next(f for f in self.facts if f.kind == "purpose")
-        if re.search(r"(?:not|nao) (?:an? |uma? |para |for |manage\w* |gerir )+[^.;]*(?:" + purpose.pattern + ")", text):
+        purpose = next((f for f in self.facts if f.kind == "purpose"), None)
+        if purpose is None:
+            if any(re.search(pattern, text) and value in self.retired_purposes
+                   for pattern, value, _, _ in _PURPOSES):
+                reasons.append("unsupported_domain")
+            if any(not re.search(r"\b" + re.escape(name) + r"\b", text)
+                   for name in _named_references(self.original_records, self.project)):
+                reasons.append("named_reference")
+        if purpose and re.search(r"(?:not|nao) (?:an? |uma? |para |for |manage\w* |gerir )+[^.;]*(?:" + purpose.pattern + ")", text):
             reasons.append("negated_purpose")
         if any(f.kind == "implementation" and "haven't" in f.value for f in self.facts) and re.search(
                 r"(?:you (?:have )?(?:started|begun)|ja comecaste).*implement", text):
             reasons.append("implementation_contradiction")
-        if purpose.value == "regattas" and re.search(r"waterway|water management|sailing|rowing|vias navegaveis|\b(?:rios|vela|remo)\b", text):
+        if purpose and purpose.value == "regattas" and re.search(r"waterway|water management|sailing|rowing|vias navegaveis|\b(?:rios|vela|remo)\b", text):
             reasons.append("unsupported_domain_detail")
         if any(f.kind == "next_step" for f in self.facts) and re.search(r"dificuldade|difficulty|struggling", text):
             reasons.append("unsupported_personal_inference")
         return tuple(dict.fromkeys(reasons))
 
+    def resolve(self, reply: str, language: str) -> tuple[str, str]:
+        reasons = self.check(reply)
+        if not reasons:
+            return reply, "accepted" if any(f.kind == "purpose" for f in self.facts) else "accepted_partial"
+        if "unsupported_domain" in reasons or "named_reference" in reasons:
+            return self.fallback(language), "fallback"
+        # Keep a safe prefix; later sentences may refer back to a removed claim.
+        # An unrecognised purpose is a coverage limit, not a contradiction.
+        sentences = re.split(r"(?<=[.!?])\s+|\n+", reply.strip(' "\u201c\u201d'))
+        prefix = []
+        for sentence in sentences:
+            if not sentence.strip():
+                continue
+            if self.check(sentence, require_all=False):
+                break
+            prefix.append(sentence)
+        candidate = " ".join(prefix)
+        require_all = any(f.kind == "purpose" for f in self.facts)
+        if candidate and not self.check(candidate, require_all=require_all):
+            return candidate, "filtered"
+        return self.fallback(language), "fallback"
+
     def fallback(self, language: str) -> str:
         english = language == "en-GB"
         purpose = next((f for f in self.facts if f.kind == "purpose"), None)
-        if purpose is None or self.unresolved:
+        clauses = [(f.en if english else f.pt) for f in self.facts if f.kind != "purpose"]
+        if (purpose is None or self.unresolved) and not clauses:
             return (f"I remember discussing {self.project}, but I can't reliably summarise those details just now."
                     if english else f"Lembro-me de falarmos do {self.project}, mas neste momento n\u00e3o consigo resumir esses detalhes com seguran\u00e7a.")
+        if purpose is None or self.unresolved:
+            opening = (f"From what you've told me about {self.project}, " if english else
+                       f"Pelo que me contaste sobre o {self.project}, ")
+            return opening + "; ".join(clauses) + "."
         opening = (f"From what you've told me, {self.project} is intended to {purpose.en}." if english else
                    f"Pelo que me contaste, o {self.project} foi pensado para {purpose.pt}.")
-        clauses = [(f.en if english else f.pt) for f in self.facts if f.kind != "purpose"]
         if not clauses:
             return opening
         # Join interpreted predicates, not the source records or their metadata.
@@ -200,9 +270,10 @@ def build_contract(project: str, records: list[dict]) -> ProjectRecallContract:
     originals = [str(record["text"]) for record in records]
     texts = [_normal(text) for text in originals]
     joined = "\n".join(texts)
-    unresolved = bool(re.search(r"\b(?:talvez|maybe|perhaps|possivelmente)\b|\bnao (?:e|gere)\b[^.;\n]*(?:aplicacao|portal|regatas)|\bnot an? (?:app|portal)"
-                                r"|arquitetura[^.;\n]*nao[^.;\n]*desenh", joined))
+    unresolved, uncertain_attributes = _uncertainty_scope(texts)
+    unresolved |= bool(re.search(r"\bnao (?:e|gere)\b[^.;\n]*(?:aplicacao|portal|regatas)|\bnot an? (?:app|portal)", joined))
     purpose = None
+    retired_purposes = set()
     for text in texts:
         # A rejected former purpose must not replace the new positive one.
         positive = re.split(r",?\s+(?:nao|not|rather than) (?:um |uma |a )", text)[0]
@@ -211,6 +282,8 @@ def build_contract(project: str, records: list[dict]) -> ProjectRecallContract:
             _, (pattern, value, pt, en) = max(matches, key=lambda match: match[0])
             purpose = ProtectedFact("purpose", value, pattern, pt, en)
         elif re.search(r"mudei o objetivo|changed (?:its|the) (?:purpose|objective)|agora trata|now handles", positive):
+            if purpose:
+                retired_purposes.add(purpose.value)
             purpose = None  # A new unknown domain must not revive the old one.
     facts = [purpose] if purpose else []
     for source, kind, pattern, pt, en, contradiction in _STATES:
@@ -234,4 +307,8 @@ def build_contract(project: str, records: list[dict]) -> ProjectRecallContract:
             r"(?:nao|not|haven't|yet to).*(?:defin|decid|finalis).*(?:orcamento|budget).*(?:entrega|prazo|date|deadline).*(?:linguagem|language)",
             "ainda n\u00e3o definiste or\u00e7amento, data de entrega nem linguagem de programa\u00e7\u00e3o",
             "you have not decided on a budget, delivery date or programming language"))
-    return ProjectRecallContract(project, tuple(_apply_user_updates(facts, records)), frozenset(re.findall(r"\b\d+\b", joined)), unresolved, tuple(originals))
+        uncertain_attributes -= {"budget", "deadline"}  # Already covered by the compound fact.
+    facts = [f for f in facts if f.kind not in uncertain_attributes]
+    facts.extend(_uncertain_attribute(kind) for kind in sorted(uncertain_attributes))
+    return ProjectRecallContract(project, tuple(_apply_user_updates(facts, records)), frozenset(re.findall(r"\b\d+\b", joined)),
+                                 unresolved, tuple(originals), frozenset(retired_purposes))

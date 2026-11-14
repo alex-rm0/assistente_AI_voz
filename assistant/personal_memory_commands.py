@@ -169,8 +169,9 @@ def recall_project_facts(engine, message: str) -> str | None:
         context=json.dumps(dict(project=project, retrieved_records=records, protected_facts=contract.context()), ensure_ascii=False), history=[],
         intent_instruction=instruction, response_language=engine.response_language))
     reasons = contract.check(reply)
-    print(f"[PROJECT_RECALL_FIDELITY] status={'fallback' if reasons else 'accepted'} reasons={','.join(reasons)}")
-    return contract.fallback(engine.response_language) if reasons else reply
+    result, status = contract.resolve(reply, engine.response_language)
+    print(f"[PROJECT_RECALL_FIDELITY] status={status} reasons={','.join(reasons)}")
+    return result
 
 
 def inventory_or_forget(engine, message: str, state: MemoryConsent) -> str | None:
