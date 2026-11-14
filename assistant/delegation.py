@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import unicodedata
 from dataclasses import dataclass
 from enum import Enum
@@ -95,7 +96,11 @@ def _build_prompt(target: str, user_message: str, profile_name: str, context: st
 
 
 def _explicitly_requests_codex(text: str) -> bool:
-    return any(phrase in text for phrase in ("manda para o codex", "prepara para o codex", "usar codex"))
+    return any(
+        re.match(r"(?:manda|prepara) para o codex\b|(?:(?:quero|vamos|preciso de) )?usar codex\b", clause)
+        or (requested and re.match(r"(?:mandar|preparar) para o codex\b", clause))
+        for clause, requested in _code_request_clauses(text)
+    )
 
 
 def _explicitly_requests_chatgpt(text: str) -> bool:
@@ -103,20 +108,41 @@ def _explicitly_requests_chatgpt(text: str) -> bool:
 
 
 def _looks_like_codebase_work(text: str) -> bool:
-    code_words = (
-        "implementa",
-        "corrige",
-        "refatora",
-        "cria testes",
-        "faz testes",
-        "erro no codigo",
-        "altera o projeto",
-        "atualiza o projeto",
-        "commit",
-        "git",
-        "pull request",
-    )
-    return any(word in text for word in code_words)
+    direct = (r"implementa|corrige|refatora|(?:cria|faz) testes|(?:altera|atualiza) o projeto|"
+              r"(?:faz|cria|prepara|make|create) (?:um |o |a )?commit|"
+              r"(?:reve|review) (?:uma |a |esta |this |the )?pull request|mostra (?:o )?git diff")
+    infinitive = (r"implementar|corrigir|refatorar|(?:criar|fazer) testes|(?:alterar|atualizar) o projeto|"
+                  r"(?:fazer|criar|preparar) (?:um |o )?commit|rever (?:uma |a |esta )?pull request|mostrar (?:o )?git diff")
+    for clause, requested in _code_request_clauses(text):
+        if re.match(r"(?:" + direct + r")\b", clause):
+            return True
+        if requested and re.match(r"(?:" + infinitive + r")\b", clause):
+            return True
+    return False
+
+
+def _code_request_clauses(text: str):
+    # Quoted commands are evidence, not requests. Keep positive instructions
+    # after a separate status/negative clause, without a global 'not' veto.
+    text = re.sub(r'"[^"\n]*"|\u201c[^\u201d]*\u201d|\u00ab[^\u00bb]*\u00bb|`[^`]*`', " ", text)
+    for clause in re.split(r"[.!?;\n]+|\b(?:mas|but)\b", text):
+        clause = clause.strip(" ,")
+        clause = re.sub(r"^(?:(?:ola|boa|ok|por favor|please)[,! ]+)+", "", clause)
+        prefix = re.match(r"^(?:podes|consegues|podias|poderias|quero que|preciso que|ajuda-me a|"
+                          r"can you|could you|would you)\s+", clause)
+        yield (clause[prefix.end():] if prefix else clause), bool(prefix)
+
+
+def is_code_progress_update(message: str) -> bool:
+    """A technical topic does not turn a first-person status update into work."""
+    text = _normalize_text(message)
+    if ("?" in text or _looks_like_codebase_work(text) or _explicitly_requests_codex(text)
+            or re.search(r"\b(?:podes|consegues|ajuda-me|help me|can you|could you)\b", text)):
+        return False
+    return bool(re.match(
+        r"^(?:(?:ainda|so|ja|hoje|ontem|apenas|nao)\s+)*"
+        r"(?:desenhei|comecei|terminei|implementei|estou a (?:implementar|trabalhar|desenvolver|refatorar)|"
+        r"i (?:designed|started|finished|worked|made|haven't started|have not started)|i'm (?:working|implementing))\b", text))
 
 
 def _looks_like_broad_reasoning(text: str) -> bool:

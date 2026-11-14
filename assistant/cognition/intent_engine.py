@@ -4,6 +4,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
+from assistant.delegation import is_code_progress_update
 from assistant.text_matching import contains_phrase, find_evidence_span
 
 
@@ -128,7 +129,7 @@ class IntentEngine:
                 "assistente",
             ),
         )
-        if span:
+        if span and not is_code_progress_update(text):
             return IntentResult(
                 intent="resolver_problema_tecnico",
                 confidence=0.84,
