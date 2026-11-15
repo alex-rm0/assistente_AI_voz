@@ -48,6 +48,53 @@ _ATTRIBUTES = {
 _OUTCOME = r"\b(?:correu bem|went well)\b"
 _CONVERSATION = {"conversation", "general_conversation", "conversa_normal", "social"}
 
+_GRANDPARENT = r"\b(?:av[o\u00f3\u00f4]|grandmother|grandfather|grandma|grandpa)\b"
+_UNCERTAIN_RELATION = re.compile(r"\b(?:talvez|perhaps|maybe|if|se|might|could|would|may)\b")
+_RELATION_NEGATIVE = re.compile(_NEGATIVE.pattern + r"|\b(?:can't|cannot|haven't|hasn't|hadn't|weren't|aren't|won't)\b")
+
+
+def _relation_text(text: str) -> str:
+    # Keep accents: avo's two accented forms name different relatives.
+    text = re.sub(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d|`[^`]*`|\u00ab[^\u00bb\n]*\u00bb', "", text)
+    return " ".join(unicodedata.normalize("NFC", text.casefold()).replace("\u2019", "'").split())
+
+
+def _single_grandparent_role(text: str, *, first_person: bool) -> str:
+    if len(re.findall(_GRANDPARENT, text)) != 1 or re.search(_GRANDPARENT + r"'s\b", text):
+        return ""
+    if re.search(r"\b(?:mae|pai|mother|father) (?:d[oa]|of) (?:minha|meu|tua|teu|my|your)\b", _normal(text)):
+        return ""
+    feminine, masculine, english = ("minha", "meu", "my") if first_person else ("tua", "teu", "your")
+    if re.search(rf"\b(?:{feminine} av[o\u00f3]|{english} (?:grandmother|grandma))\b", text):
+        return "grandmother"
+    if re.search(rf"\b(?:{masculine} av[o\u00f4]|{english} (?:grandfather|grandpa))\b", text):
+        return "grandfather"
+    return ""
+
+
+def guard_explicit_grandparent(message: str, reply: str, language: str) -> str:
+    """Reject a clear current-user role swap, not every ungrounded family claim."""
+    evidence = _relation_text(message)
+    if "?" in evidence or _RELATION_NEGATIVE.search(_normal(evidence)) or _UNCERTAIN_RELATION.search(_normal(evidence)):
+        return reply
+    expected = _single_grandparent_role(evidence, first_person=True)
+    text = _relation_text(reply)
+    actual = _single_grandparent_role(text, first_person=False)
+    if not expected or not actual or actual == expected:
+        return reply
+    for clause in re.findall(r"[^.!?;]+[.!?;]?", text):
+        if not _single_grandparent_role(clause, first_person=False):
+            continue
+        normalized = _normal(clause.strip())
+        # A negative tag does not negate the affirmative statement before it.
+        assertion = re.sub(r",\s*(?:didn't you|wasn't it|isn't it|right|nao foi|nao era|nao e|certo|verdade)\s*\?$", "", normalized)
+        if normalized.endswith("?") and assertion == normalized:
+            continue  # Do not guess whether other questions imply a role swap.
+        if _RELATION_NEGATIVE.search(assertion) or _UNCERTAIN_RELATION.search(assertion):
+            continue
+        return "I see." if language == "en-GB" else "Percebo."
+    return reply
+
 
 def _event_kind(text: str) -> str:
     if "?" in text or not _SELF_EVENT.search(text):

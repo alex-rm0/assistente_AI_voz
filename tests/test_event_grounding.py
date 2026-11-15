@@ -133,3 +133,70 @@ def test_no_event_does_not_change_contextual_curiosity_goal():
     assert instruction in kwargs["system_prompt"]
     assert "selected unknown aspect" in payload
     assert "CURRENT_EVENT" not in kwargs["system_prompt"]
+
+
+@pytest.mark.parametrize("language,message,reply", [
+    ("en-GB", "Comecei a pintar aguarelas em crianca, com a minha avo.",
+     "That's lovely. You started painting watercolours as a child with your grandfather."),
+    ("pt-PT", "Comecei a pintar com a minha av\u00f3.", "Pintavas com o teu av\u00f4."),
+    ("en-GB", "Comecei a pintar com o meu av\u00f4.", "You started painting with your grandmother."),
+    ("pt-PT", "I started painting with my grandmother.", "Come\u00e7aste a pintar com o teu av\u00f4."),
+    ("pt-PT", "I started painting with my grandfather.", "Come\u00e7aste a pintar com a tua av\u00f3."),
+    ("en-GB", "I learned to paint with my grandma.", "You learned to paint with your grandpa."),
+    ("en-GB", "I learned to paint with my grandpa.", "You learned to paint with your grandma."),
+    ("pt-PT", "Aprendi com o meu avo.", "Aprendeste com a tua avo."),
+    ("en-GB", "I learned to paint with my grandmother.", "You learned with your grandfather, didn't you?"),
+    ("pt-PT", "Aprendi com a minha av\u00f3.", "Aprendeste com o teu av\u00f4, n\u00e3o foi?"),
+])
+def test_explicit_current_grandparent_role_is_not_swapped(language, message, reply):
+    result, _ = compose(message, reply, language=language)
+    assert result == ("Percebo." if language == "pt-PT" else "I see.")
+
+
+@pytest.mark.parametrize("message,reply", [
+    ("Aprendi com a minha av\u00f3.", "You learned with your grandmother."),
+    ("Aprendi com o meu av\u00f4.", "You learned with your grandfather."),
+    ("I learned with my grandmother.", "Aprendeste com a tua av\u00f3."),
+    ("I learned with my grandfather.", "Aprendeste com o teu av\u00f4."),
+    ("Aprendi com a minha av\u00f3.", "That's lovely. Did your grandmother teach you?"),
+    ("Aprendi com a minha av\u00f3.", "Did your grandfather teach you too?"),
+    ("Aprendi com a minha av\u00f3.", "Foi o teu av\u00f4 que te ensinou tamb\u00e9m?"),
+    ("Aprendi com a minha av\u00f3.", "What did your grandfather enjoy painting?"),
+    ("Aprendi com a minha av\u00f3.", "O teu av\u00f4 tamb\u00e9m pintava?"),
+    ("Aprendi com a minha av\u00f3.", "It wasn't your grandfather who taught you."),
+    ("Aprendi com a minha av\u00f3.", "You haven't learned with your grandfather."),
+    ("Aprendi com a minha av\u00f3.", "Your grandfather can't teach you to paint."),
+    ("Aprendi com a minha av\u00f3.", "If your grandfather painted too, that might interest you."),
+    ("Aprendi com a minha av\u00f3.", "Maybe your grandfather painted too."),
+    ("Aprendi com a minha av\u00f3.", "You learned with your grandmother, not your grandfather."),
+    ("Aprendi com a minha av\u00f3.", "Joao learned with his grandfather."),
+    ("Aprendi com a minha av\u00f3.", "O Joao aprendeu com o avo dele."),
+    ("Aprendi com a minha av\u00f3.", "A tua av\u00f3 pintava com o av\u00f4 do Joao."),
+    ("Aprendi com a minha av\u00f3.", 'A traducao de "teu avo" e "your grandfather".'),
+    ("Aprendi com a minha av\u00f3.", "Your grandfather's mother painted too."),
+    ("Aprendi com a minha av\u00f3.", "A mae do teu avo tambem pintava."),
+    ("Aprendi com a minha av\u00f3.", "Grandmothers and grandfathers can both enjoy painting."),
+    ("Aprendi com a minha av\u00f3.", "You painted as a child."),
+    ("O Joao aprendeu com a av\u00f3 dele.", "Joao learned with his grandfather."),
+    ("Aprendi com a minha av\u00f3 e o meu av\u00f4.", "You learned with your grandfather."),
+    ("Aprendi com a minha av\u00f3, e o Joao com o av\u00f4 dele.", "Joao learned with his grandfather."),
+    ("Foi com a minha av\u00f3?", "You learned with your grandfather."),
+    ("Talvez tenha sido com a minha av\u00f3.", "You learned with your grandfather."),
+    ("Nao aprendi com a minha av\u00f3.", "You learned with your grandfather."),
+    ('O Joao disse: "Aprendi com a minha avo".', "You learned with your grandfather."),
+    ("Nao foi com o meu av\u00f4; foi com a minha av\u00f3.", "You learned with your grandmother."),
+])
+def test_relation_guard_preserves_supported_or_ambiguous_content(message, reply):
+    # Ambiguous/out-of-scope cases are not certified as true; this guard must not guess.
+    assert compose(message, reply)[0] == reply
+
+
+def test_relation_guard_does_not_promote_history_to_current_evidence():
+    reply = "You learned with your grandfather."
+    history = [{"role": "user", "content": "Aprendi com a minha av\u00f3."}]
+    assert compose("Quero conversar um pouco.", reply, history=history)[0] == reply
+
+
+def test_relation_guard_does_not_modify_requested_document_content():
+    reply = "You learned with your grandfather."
+    assert compose("Aprendi com a minha av\u00f3.", reply, intent="document_rewrite")[0] == reply
