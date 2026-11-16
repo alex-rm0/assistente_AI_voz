@@ -267,7 +267,7 @@ class ProjectRecallContract:
                 r"(?:you (?:have )?(?:started|begun)|ja comecaste).*implement", text):
             reasons.append("implementation_contradiction")
         if purpose and purpose.value == "regattas":
-            if (re.search(r"waterway|water management|vias navegaveis|\brios\b", text)
+            if (re.search(r"waterway|water management|river management|vias navegaveis|\brios\b", text)
                     or any(re.search(pattern, text) and detail != purpose.detail
                            for pattern, detail, _, _ in _REGATTA_DETAILS)):
                 reasons.append("unsupported_domain_detail")
