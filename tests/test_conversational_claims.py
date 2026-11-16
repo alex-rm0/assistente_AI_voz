@@ -24,6 +24,8 @@ def compose(message, reply, *, history=(), facts=(), language="en-GB"):
     ("Nao me apetece falar de pintura.", "Vou verificar se ha alguma noticia importante no ecra."),
     ("Just chatting.", "I'll check the news on your screen."),
     ("Foi um dia tranquilo.", "Acho que sim. So fiz a limpeza dos ficheiros e atualizei os programas."),
+    ("Quero conversar.", "Gosto de ouvir musica enquanto pinto aguarelas."),
+    ("Comecei a pintar com a minha avo em crianca.", "Fico feliz que tenhas podido manter a tradicao com a tua avo."),
     ("Quero conversar.", "Que tempo agradavel faz a pintar no jardim da tua casa em Aveiro."),
     ("Hoje nao foi voleibol, foi ginasio.", "Entendo que foi treino de forca."),
     ("Hoje nao foi voleibol, foi ginasio.", "Ah, sim, vais ao ginasio tambem as quintas, nao vais?"),
@@ -72,6 +74,8 @@ def test_project_domain_survives_in_curiosity_not_only_recall():
     assert compose("Quero conversar.", reply, history=history) != reply
     genuine = "Could the Atlas project also manage waterways?"
     assert compose("Quero conversar.", genuine, history=history) == genuine
+    drift = "What are your thoughts on managing rivers with the Atlas project?"
+    assert compose("Quero conversar.", drift, history=history) != drift
 
 
 def test_safe_sentence_is_preserved_when_a_false_action_follows():

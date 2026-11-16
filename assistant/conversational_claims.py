@@ -56,6 +56,10 @@ def guard_conversational_claims(reply, message, history, language, background=()
                                   and not re.search(r"\b(?:like|likes|gosto|gosta|prefer)\b", c) for c in weather_evidence)
         if re.search(r"\b(?:fiz (?:a )?limpeza|limpei|atualizei|i (?:cleaned|updated))\b.*\b(?:ficheiros|programas|files|programs)\b", text):
             unsupported = True
+        if re.search(r"\b(?:pinto|i paint)\b.*\b(?:aguarelas|watercolours?)\b", text):
+            unsupported = True  # Echo has no physical painting activity.
+        if re.search(r"\b(?:manter|mantido|maintain\w*)\b.*\b(?:tradicao|tradition)\b", text):
+            unsupported |= not any(re.search(r"\b(?:manter|mantido|maintain\w*)\b.*\b(?:tradicao|tradition)\b", c) for c in evidence)
         if not re.match(r"^(?:could |would |poderia |sera que )", text):
             unsupported |= any(re.search(r"\b" + re.escape(p) + r"\b", text)
                                and "unsupported_domain_detail" in contract.check(text, require_all=False)
