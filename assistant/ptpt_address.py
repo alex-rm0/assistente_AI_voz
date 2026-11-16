@@ -7,7 +7,7 @@ import re
 
 _VERBS = {"pode": "podes", "quer": "queres", "tem": "tens", "disse": "disseste",
           "contou": "contaste", "precisa": "precisas", "prefere": "preferes", "gosta": "gostas",
-          "vai": "vais", "sabe": "sabes", "fez": "fizeste", "diz": "dizes",
+          "vai": "vais", "sabe": "sabes", "fez": "fizeste", "diz": "dizes", "deve": "deves",
           "est\u00e1": "est\u00e1s", "\u00e9": "\u00e9s"}
 _QUOTES = r'("(?:\\.|[^"\\])*"|\u201c[^\u201d]*\u201d|\u00ab[^\u00bb]*\u00bb|```[\s\S]*?```|`[^`]*`)'
 
@@ -34,6 +34,9 @@ def _repair(text):
     text = re.sub(r"voc[e\u00ea]\s+pode\s+acessar\s+seus\s+arquivos\s+nesta\s+tela",
                   "Podes aceder aos teus ficheiros neste ecr\u00e3", text, flags=re.I)
     text = re.sub(r"\b(voc[e\u00ea]|tu)((?:\s+(?:j[a\u00e1]|me|te|n[a\u00e3]o)){0,3})\s+(\w+)\b", _address, text, flags=re.I)
+    text = re.sub(r"(\btu deves ter) da sua inf\u00e2ncia\b", lambda m: m[1] + " da tua inf\u00e2ncia", text, flags=re.I)
+    text = re.sub(r"(\btu deves ter da tua inf\u00e2ncia, (?:pintando|a pintar) com) a sua av\u00f3\b",
+                  lambda m: m[1] + " a tua av\u00f3", text, flags=re.I)
     text = re.sub(r"(^|(?<=[.!?])\s+)Pode (?=conversar|continuar|falar)", r"\1Podes ", text)
     text = re.sub(r"(^|(?<=[.!?])\s+)Quer (?=conversar|continuar|falar)", r"\1Queres ", text)
     text = re.sub(r"\bComo v[e\u00ea] o (?:seu|teu)\b", "Como v\u00eas o teu", text)

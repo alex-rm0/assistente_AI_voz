@@ -17,6 +17,8 @@ from assistant.system_health import not_measured_replies
 @pytest.mark.parametrize("raw,expected", [
     ("Acabei de verificar que voc\u00ea j\u00e1 me disse isso anteriormente.", "Acabei de verificar que tu j\u00e1 me disseste isso anteriormente."),
     ("Tu j\u00e1 me disse isso.", "Tu j\u00e1 me disseste isso."),
+    ("Que recorda\u00e7\u00f5es agrad\u00e1veis voc\u00ea deve ter da sua inf\u00e2ncia, pintando com a sua av\u00f3!",
+     "Que recorda\u00e7\u00f5es agrad\u00e1veis tu deves ter da tua inf\u00e2ncia, pintando com a tua av\u00f3!"),
     ("Pode conversar \u00e0 vontade.", "Podes conversar \u00e0 vontade."),
     ("Como v\u00ea o seu projeto Atlas?", "Como v\u00eas o teu projeto Atlas?"),
     ("A tua av\u00f3 te ensinou a pintar.", "A tua av\u00f3 ensinou-te a pintar."),
@@ -24,6 +26,8 @@ from assistant.system_health import not_measured_replies
     ("O Jo\u00e3o disse que a tua av\u00f3 te ensinou.", "O Jo\u00e3o disse que a tua av\u00f3 te ensinou."),
     ("Ela pode conversar. A tua av\u00f3 n\u00e3o te disse isso.", "Ela pode conversar. A tua av\u00f3 n\u00e3o te disse isso."),
     ("`voc\u00ea j\u00e1 me disse`", "`voc\u00ea j\u00e1 me disse`"),
+    ("Voc\u00ea deve ter da sua inf\u00e2ncia boas recorda\u00e7\u00f5es. A Maria fala com a sua av\u00f3.",
+     "Tu deves ter da tua inf\u00e2ncia boas recorda\u00e7\u00f5es. A Maria fala com a sua av\u00f3."),
 ])
 def test_ptpt_address_correction_respects_concordance_ownership_and_quotes(raw, expected):
     from assistant.conversation import _normalize_pt_pt_vocabulary
