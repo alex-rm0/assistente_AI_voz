@@ -14,6 +14,155 @@ def build(tmp_path, language="en-GB", hour=20):
     return engine, local
 
 
+def interest_engine(tmp_path, first_reply="What draws you to painting watercolours?"):
+    from assistant.personal_model import PersonalModel
+    engine, local = build(tmp_path)
+    engine.personal_model = PersonalModel(tmp_path / "personal")
+    engine.response_composer.personal_model = engine.personal_model
+    engine.respond("lembra-te que gosto de pintar aguarelas")
+    local.replies = [first_reply]
+    engine.respond("Quero conversar um pouco.")
+    return engine, local
+
+
+def evict_interest_history(engine):
+    for index in range(12):
+        engine._remember_pair(f"Outro assunto {index}.", "Percebo.")
+    assert "aguarelas" not in str(engine.memory.load())
+
+
+def test_answered_interest_aspects_survive_dialogue_eviction_without_personal_memory_writes(tmp_path):
+    engine, local = interest_engine(tmp_path)
+    saved = engine.personal_model.list_entries()
+    local.replies = ["Understood."]
+    engine.respond("Gosto de pintar aguarelas porque me ajuda a relaxar.")
+    engine.respond("Comecei a pintar aguarelas em crianca, com a minha avo.")
+    evict_interest_history(engine)
+    instruction = engine._presence_question_discipline_instruction("Agora podemos falar de pintura.", "GENERAL_CONVERSATION")
+    assert "\nQUESTION_GOAL:" not in instruction
+    assert "CONVERSATION_TOPIC_COVERED" in instruction
+    assert engine.personal_model.list_entries() == saved
+    assert "relaxar" not in repr(engine._work_session.curiosity)
+    assert "minha avo" not in repr(engine._work_session.curiosity)
+
+
+def test_actual_question_is_not_selected_again_after_eviction(tmp_path):
+    engine, _ = interest_engine(tmp_path)
+    evict_interest_history(engine)
+    instruction = engine._presence_question_discipline_instruction("Agora podemos falar de pintura.", "GENERAL_CONVERSATION")
+    assert goal_from(instruction)["gap"] == "origin"
+
+
+def test_suggested_but_unasked_question_is_not_recorded_as_asked(tmp_path):
+    engine, _ = interest_engine(tmp_path, "Of course.")
+    evict_interest_history(engine)
+    instruction = engine._presence_question_discipline_instruction("Agora podemos falar de pintura.", "GENERAL_CONVERSATION")
+    assert goal_from(instruction)["gap"] == "appeal"
+
+
+@pytest.mark.parametrize("reset", ["clear_conversation", "_reset_transient_context"])
+def test_curiosity_coverage_is_transient_and_resets_with_the_conversation(tmp_path, reset):
+    engine, _ = interest_engine(tmp_path)
+    assert engine._work_session.curiosity
+    getattr(engine, reset)()
+    assert engine._work_session.curiosity == {}
+    instruction = engine._presence_question_discipline_instruction("Quero conversar um pouco.", "GENERAL_CONVERSATION")
+    assert goal_from(instruction)["gap"] == "appeal"
+
+
+def test_assistant_claims_do_not_fill_the_users_unanswered_interest_gap(tmp_path):
+    engine, _ = interest_engine(tmp_path, "Of course.")
+    engine._remember_pair("Outro assunto.", "You started painting as a child because it relaxes you.")
+    evict_interest_history(engine)
+    instruction = engine._presence_question_discipline_instruction("Agora podemos falar de pintura.", "GENERAL_CONVERSATION")
+    assert goal_from(instruction)["gap"] == "appeal"
+
+
+def test_covered_topic_guard_does_not_deliver_another_question(tmp_path):
+    engine, local = interest_engine(tmp_path)
+    local.replies = ["Understood."]
+    engine.respond("Comecei a pintar aguarelas em crianca.")
+    evict_interest_history(engine)
+    local.replies = ["What draws you to painting watercolours?"]
+    response = engine.respond("Agora podemos falar de pintura.")
+    assert "?" not in response
+    assert engine.get_last_turn_telemetry()["llm_calls"] == 1
+
+
+@pytest.mark.parametrize("message", [
+    "O Joao comecou a pintar aguarelas em crianca.",
+    "Se eu tivesse comecado a pintar aguarelas em crianca seria diferente.",
+])
+def test_third_party_and_hypothetical_statements_do_not_answer_a_personal_gap(tmp_path, message):
+    engine, local = interest_engine(tmp_path)
+    local.replies = ["Understood."]
+    engine.respond(message)
+    evict_interest_history(engine)
+    instruction = engine._presence_question_discipline_instruction("Agora podemos falar de pintura.", "GENERAL_CONVERSATION")
+    assert goal_from(instruction)["gap"] == "origin"
+
+
+def test_topic_shift_does_not_reopen_already_asked_interest_aspects(tmp_path):
+    engine, _ = interest_engine(tmp_path)
+    engine.respond("Muda de tema.")
+    instruction = engine._presence_question_discipline_instruction("Agora podemos falar de pintura.", "GENERAL_CONVERSATION")
+    assert goal_from(instruction)["gap"] == "origin"
+
+
+def test_undelivered_proposal_cannot_attach_to_another_turns_question(tmp_path):
+    engine, _ = interest_engine(tmp_path, "Of course.")
+    engine._presence_question_discipline_instruction("Quero conversar um pouco.", "GENERAL_CONVERSATION")
+    engine._remember_pair("Outra coisa.", "What draws you to that project?")
+    evict_interest_history(engine)
+    instruction = engine._presence_question_discipline_instruction("Agora podemos falar de pintura.", "GENERAL_CONVERSATION")
+    assert goal_from(instruction)["gap"] == "appeal"
+
+
+def test_declined_interest_stays_closed_after_eviction_until_explicit_reopening(tmp_path):
+    engine, _ = interest_engine(tmp_path)
+    engine.respond("Nao me apetece falar de pintura hoje.")
+    evict_interest_history(engine)
+    closed = engine._presence_question_discipline_instruction("Quero conversar um pouco.", "GENERAL_CONVERSATION")
+    assert "DECLINED_TOPIC:" in closed and "\nQUESTION_GOAL:" not in closed
+    opened = engine._presence_question_discipline_instruction("Agora podemos falar de pintura.", "GENERAL_CONVERSATION")
+    assert goal_from(opened)["gap"] == "origin"
+
+
+def test_curiosity_topic_registry_is_bounded():
+    state = {}
+    for number in range(70):
+        fact = preference("gosto de atividade" + str(number))
+        fact.id = number
+        model = SimpleNamespace(search_personal_model=lambda *a, **kw: [fact])
+        grounded_guidance("Quero conversar um pouco.", [], None, model, curiosity=state)
+    assert len(state["topics"]) == 64
+
+
+def test_new_engine_does_not_restore_transient_interest_coverage(tmp_path):
+    first, _ = interest_engine(tmp_path / "first")
+    second, _ = build(tmp_path / "second")
+    second.personal_model = first.personal_model
+    second.response_composer.personal_model = first.personal_model
+    assert second._work_session.curiosity == {}
+    instruction = second._presence_question_discipline_instruction("Quero conversar um pouco.", "GENERAL_CONVERSATION")
+    assert goal_from(instruction)["gap"] == "appeal"
+
+
+def test_inactivity_resets_interest_coverage(tmp_path, monkeypatch):
+    engine, _ = interest_engine(tmp_path)
+    monkeypatch.setattr(engine, "_remember_session_summary", lambda summary: None)
+    engine.session_manager = SimpleNamespace(end_if_inactive=lambda *a: object(), start_session=lambda: None,
+        record_message_pair=lambda *a: None, record_tool_used=lambda *a: None)
+    engine.respond("Que dia e hoje?")
+    assert engine._work_session.curiosity == {}
+
+
+def test_forgetting_a_topic_removes_its_transient_coverage(tmp_path):
+    engine, _ = interest_engine(tmp_path)
+    engine.respond("Esquece que gosto de pintar aguarelas.")
+    assert "aguarelas" not in repr(engine._work_session.curiosity)
+
+
 @pytest.mark.parametrize("reply", [
     "It seems you've been a bit busy lately.",
     "It's good to hear from you again. Has your time in Aveiro been keeping you busy?",

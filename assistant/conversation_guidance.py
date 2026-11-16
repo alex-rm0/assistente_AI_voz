@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import re
 import unicodedata
 
@@ -198,6 +199,38 @@ _GAPS = {
 }
 
 
+def _curiosity_key(goal):
+    return str(goal["source_id"]) + ":" + normalize(goal["topic"])
+
+
+def record_curiosity_turn(state, message, reply):
+    """Retain only topic/aspect coverage from delivered turns, never answer text."""
+    topics = state.get("topics", {})
+    pending, awaiting = state.pop("pending", None), state.pop("awaiting", None)
+    text = normalize(re.sub(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d|`[^`]*`', "", message))
+    reopened = _reopened_subject(message)
+    factual = "?" not in text and not re.search(r"\b(?:nao|not|don't|if|se|talvez|maybe|would)\b", text)
+    personal = re.match(r"^(?:eu\b|gosto\b|prefiro\b|comecei\b|sinto\b|tenho\b|pinto\b|i\b|i['\u2019](?:m|ve)\b)", text)
+    words = {w[:4] for w in _topic_terms(text)}
+    for key, record in list(topics.items()):
+        related = bool(words & {w[:4] for w in _topic_terms(record["topic"])})
+        if re.match(r"^(?:esquece|forget)\b", text) and (related or key == awaiting):
+            del topics[key]
+            continue
+        if related and re.search(_DECLINE, text):
+            record["declined"] = True
+            continue
+        if reopened and related:
+            record["declined"] = False
+        linked = key == awaiting and re.match(r"^(?:porque|because|comecei|i started|desde|since)\b", text)
+        if factual and ((related and personal) or linked):
+            record["answered"].update(gap for gap, patterns in _GAPS.items() if re.search(patterns[0], text))
+    if pending and pending["message_hash"] == hashlib.sha256(message.encode()).hexdigest() and "?" in reply and _curiosity_key(pending["goal"]) in topics:
+        key = _curiosity_key(pending["goal"])
+        topics[key]["asked"].add(pending["goal"]["gap"])
+        state["awaiting"] = key
+
+
 def selected_question_goal(instruction):
     if not instruction.startswith("CONTEXTUAL_CURIOSITY:") or "\nQUESTION_GOAL:" not in instruction:
         return None
@@ -276,6 +309,9 @@ def guard_selected_question(reply, instruction, language):
     The goal directs generation; its recognition patterns are not a semantic
     whitelist. Uncertain wording is left intact, without another model call.
     """
+    if "CONVERSATION_TOPIC_COVERED:" in instruction and "?" in reply and not any(c in reply for c in ('"', '\u201c', '\u201d', '`')):
+        kept = " ".join(p.strip() for p in re.findall(r"[^.!?]+[.!?]?", reply) if not p.endswith("?"))
+        return kept or ("Of course." if language == "en-GB" else "Claro.")
     if instruction.startswith("CONTEXTUAL_CURIOSITY:") and not any(c in reply for c in ('"', '\u201c', '\u201d', '`')):
         reply = re.sub(r",\s*(?:aren['\u2019]t you|isn['\u2019]t it|don['\u2019]t you|right|n[a\u00e3]o [e\u00e9]|certo)\?", ".", reply, flags=re.I)
     goal = selected_question_goal(instruction)
@@ -304,7 +340,7 @@ def _confirmed(entry):
             and entry.source in {"utilizador", "user", "explicit", "user_explicit", "user_confirmed"})
 
 
-def _question_goal(entry, history, personal_model):
+def _question_goal(entry, history, personal_model, curiosity=None, message=""):
     """Choose an unknown aspect, not an inferred fact or a finished utterance."""
     text = entry.description.strip()
     if re.search(r"nao gosto|don't like|do not like|do not enjoy|detesto|\bhate\b", normalize(text)):
@@ -317,6 +353,15 @@ def _question_goal(entry, history, personal_model):
         topic, gaps = text, ("perspective",)
     else:
         return None
+    record = None
+    if curiosity is not None:
+        topics = curiosity.setdefault("topics", {})
+        key = _curiosity_key({"source_id": entry.id, "topic": topic})
+        if key not in topics and len(topics) >= 64:
+            topics.pop(next(iter(topics)))
+        record = topics.setdefault(key, dict(topic=topic, asked=set(), answered=set(), declined=False))
+        if record["declined"] and not _reopened_subject(message):
+            return None
     known = [text]
     words = {word for word in re.findall(r"\w+", normalize(topic)) if len(word) > 3}
     for item in history[-8:]:
@@ -341,13 +386,20 @@ def _question_goal(entry, history, personal_model):
                  or topic_english != bool(re.search(r"\b(?:what|how|when)\b", q))]
     for gap in gaps:
         fact_pattern, question_pattern = _GAPS[gap]
-        if re.search(fact_pattern, normalize(" ".join(known))) or any(re.search(question_pattern, q) for q in questions):
+        answered = bool(re.search(fact_pattern, normalize(" ".join(known))))
+        asked = any(re.search(question_pattern, q) for q in questions)
+        if record is not None:
+            if answered:
+                record["answered"].add(gap)
+            if asked:
+                record["asked"].add(gap)
+        if answered or asked or (record is not None and gap in record["asked"] | record["answered"]):
             continue
         return {"source": "PERSONAL_MODEL", "source_id": str(entry.id), "topic": topic, "gap": gap}
     return None
 
 
-def grounded_guidance(message, history, memory, personal_model, *, questions_paused=None):
+def grounded_guidance(message, history, memory, personal_model, *, questions_paused=None, curiosity=None):
     """Use evidence only for an open invitation or the topic just shared."""
     if optional_question_constraint(message, history, paused=questions_paused):
         return "", []
@@ -368,6 +420,7 @@ def grounded_guidance(message, history, memory, personal_model, *, questions_pau
                                           if m.get("role") == "assistant" and "?" in m.get("content", "")))
     evidence = []
     selected_goal = None
+    covered = []
     declined = bool(declined_topic_constraint(message, history))
     if not leisure and not share and not declined and not reopened:
         pending = getattr(memory, "_pending_tasks", None)
@@ -390,18 +443,31 @@ def grounded_guidance(message, history, memory, personal_model, *, questions_pau
                     if not stems.intersection(word[:4] for word in _topic_terms(entry.description)):
                         continue
                 if (_confirmed(entry) and normalize(entry.description) not in recent_questions):
-                    goal = _question_goal(entry, history, personal_model) if is_open_invitation(message) else None
+                    goal = _question_goal(entry, history, personal_model, curiosity, message) if is_open_invitation(message) else None
                     if is_open_invitation(message) and goal is None:
+                        if curiosity is not None:
+                            for key, record in curiosity.get("topics", {}).items():
+                                if key.startswith(str(entry.id) + ":") and normalize(record["topic"]) in normalize(entry.description):
+                                    if record["declined"] and not reopened:
+                                        return "DECLINED_TOPIC: This topic was declined in this conversation. Do not reintroduce it or replace it with another probing question.", []
+                                    if record["asked"] or record["answered"]:
+                                        covered.append(record["topic"])
                         continue
                     evidence.append({"source": "PERSONAL_MODEL", "id": str(entry.id), "text": entry.description[:300]})
                     selected_goal = goal
                     break
     if not evidence:
+        if covered:
+            return ("CONVERSATION_TOPIC_COVERED: The configured aspects of these topics have already been asked or answered "
+                    "in this conversation. This is coverage, not proof of knowing every answer. Do not repeat the questions "
+                    "or force a new one. React naturally without explaining this tracking. Topic data:\n" + json.dumps(covered, ensure_ascii=False)), ["CONVERSATION_STATE"]
         return ("No verified personal topic was retrieved for this invitation. Do not invent plans, a free day, hobbies or shared decisions. "
                 "This does not prove that the user has no tasks. Respond to the invitation with one relaxed conversational direction, "
                 "not an intake form or a demand for more context. Simply chatting is fine. Do not claim to know the schedule or add a generic service question."), []
     goal_instruction = ""
     if selected_goal is not None:
+        if curiosity is not None:
+            curiosity["pending"] = dict(goal=selected_goal, message_hash=hashlib.sha256(message.encode()).hexdigest())
         goal_instruction = ("\nThe user invited a conversation. Ask exactly one natural question to fill the selected gap. "
                             "For an interest, liking is already known: do not ask whether they like it. "
                             "Appeal means what draws them to it; origin means how the interest began; perspective means their current view, not assumed progress. "
@@ -436,7 +502,8 @@ def question_discipline_guidance(engine, message):
         try:
             guidance, sources = grounded_guidance(message, history, engine.long_term_memory,
                                                  engine.personal_model if engine.presence.can_store_memory() else None,
-                                                 questions_paused=engine._work_session.optional_questions_paused)
+                                                 questions_paused=engine._work_session.optional_questions_paused,
+                                                 curiosity=engine._work_session.curiosity)
         except Exception:
             eligible = False
     if eligible:

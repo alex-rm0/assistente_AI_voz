@@ -126,7 +126,7 @@ from assistant.personal_assistant import (
     generate_task_summary,
 )
 from assistant.personal_model import PersonalModel, infer_category
-from assistant.conversation_guidance import question_discipline_guidance, is_open_invitation, remove_repeated_service_question, unsupported_plan_claim, social_wellbeing_reply, update_optional_question_pause
+from assistant.conversation_guidance import question_discipline_guidance, is_open_invitation, remove_repeated_service_question, unsupported_plan_claim, social_wellbeing_reply, update_optional_question_pause, record_curiosity_turn
 from assistant.presence_decision import (
     REASON_VAGUE_ACTION_REFERENCE,
     PersonalCandidate,
@@ -349,6 +349,7 @@ class WorkSession:
     active_task: ActiveTaskContext | None = None
     memory_consent: MemoryConsent = field(default_factory=MemoryConsent)
     optional_questions_paused: bool = False
+    curiosity: dict[str, object] = field(default_factory=dict)
     document_context: ActiveDocumentContext | None = None
     writing_context: PendingWritingTask | None = None
     # Real, wired: tasks pushed aside by an explicit pause or by starting a
@@ -830,19 +831,11 @@ class AssistantEngine:
             inactive_summary = self.session_manager.end_if_inactive(60 * 60 * 2, self.context_observer)
             if inactive_summary is not None:
                 self._remember_session_summary(inactive_summary)
-                # Passo 3.5 (memory relevance gate, section 5/6): a real
-                # session boundary is exactly the "outra altura" the raw
-                # transcript sent to the LLM must stop treating as this
-                # turn's own recent conversation -- same mechanism explicit
-                # topic-shift already uses (_try_topic_shift), just a
-                # second, time-based trigger for it. Without this, a stale
-                # topic from before the inactivity gap (e.g. "Geometry
-                # Processing") stays in _recent_conversation_history's
-                # window and the LLM volunteers it back on an unrelated
-                # new turn.
+                # Reset transient dialogue at inactivity; saved history remains available to recall.
                 getattr(self.memory, "begin_current_conversation", lambda: None)()
                 self._conversation_segment_start = 0
                 self._work_session.optional_questions_paused = False
+                self._work_session.curiosity.clear()
             if self.presence.state == PresenceState.ACTIVE_CONVERSATION:
                 self.session_manager.start_session()
         request_started_at = time.perf_counter()
@@ -1831,10 +1824,12 @@ class AssistantEngine:
         self._conversation_segment_start = 0
         self._queue_ui_event("conversation_cleared", {})
 
-    def _reset_transient_context(self) -> None:
+    def _reset_transient_context(self, *, preserve_curiosity: bool = False) -> None:
         getattr(self.memory, "begin_current_conversation", lambda: None)()
         self._work_session.memory_consent = MemoryConsent()
         self._work_session.optional_questions_paused = False
+        if not preserve_curiosity:
+            self._work_session.curiosity.clear()
         self._active_operation_type = ""
         self._active_operation_topic = ""
         self._active_operation_id = ""
@@ -2199,7 +2194,7 @@ class AssistantEngine:
     def _try_topic_shift(self, user_message: str) -> str | None:
         if not _is_topic_shift_request(user_message):
             return None
-        self._reset_transient_context()
+        self._reset_transient_context(preserve_curiosity=True)
         self._conversation_segment_start = 0
         _debug_print("ECHO_DEBUG_UI", "topic_shift_detected=True")
         self._queue_ui_event("topic_changed", {})
@@ -7954,6 +7949,7 @@ class AssistantEngine:
 
     def _remember_pair(self, user_message: str, response: str) -> None:
         if self.presence.can_store_memory():
+            record_curiosity_turn(self._work_session.curiosity, user_message, response)
             self.memory.append_pair(user_message, response)
         if self.session_manager is not None:
             self.session_manager.record_message_pair(user_message, response)
