@@ -7,6 +7,24 @@ from assistant.text_matching import normalize_for_matching
 from assistant.writing_corrections import current_email_object, email_objects
 
 
+def email_content_fragment(task, message, *, related=False):
+    """Nominal content answers are not a catch-all for the next short utterance."""
+    text = normalize_for_matching(message).strip()
+    if "?" in text or re.match(
+            r"^(?:qual|quais|como|quando|onde|o que|what|which|how|when|where|"
+            r"nao|ainda nao|obrigad[oa]|muda|don't|do not|not yet|thanks)\b", text):
+        return False
+    if re.match(r"^(?:acrescenta|inclui|adiciona|add|include)\b", text):
+        return related
+    if task.parameters.get("purpose") and not task.parameters.get("topic"):
+        return not re.match(r"^(?:estou|hoje|quero|vou|sou|sim|podes|consegues|i|we|can|could)\b", text)
+    if not re.match(r"^(?:o|a|os|as|um|uma|the|an?)\s+", text):
+        return False
+    return bool(related or re.match(
+        r"^(?:o|a|os|as|the)\s+(?:funcionamento|limitacoes|vantagens|desvantagens|"
+        r"operation|limitations|advantages|disadvantages)\b", text))
+
+
 def is_email_resume_request(message):
     text = normalize_for_matching(message)
     return _email_reference(text) and bool(

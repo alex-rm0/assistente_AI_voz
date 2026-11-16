@@ -21,7 +21,7 @@ from assistant.personal_memory_commands import MemoryConsent, guard_memory_claim
 from assistant.action_claims import detect_ungrounded_workspace_operation_claim as _detect_ungrounded_workspace_operation_claim, unsupported_send_claim, send_not_executed_response, unsupported_draft_edit_claim, guard_external_access_claim
 from assistant.artifact_export import export_kind, presentation_to_text
 from assistant.writing_corrections import try_recipient_correction, extract_contextual_writing_recipient as _extract_contextual_writing_recipient
-from assistant.writing_continuity import is_email_resume_request, try_written_email_reference, writing_workflow_question as _writing_workflow_question
+from assistant.writing_continuity import email_content_fragment, is_email_resume_request, try_written_email_reference, writing_workflow_question as _writing_workflow_question
 from assistant.writing_requests import incomplete_writing_request
 from assistant.writing_presentation import clean_new_email_subject, remove_unsolicited_greeting, is_writing_language_feedback as _is_writing_language_feedback
 from assistant.addressable_content import (
@@ -3726,7 +3726,7 @@ class AssistantEngine:
         allow_unclassified_note: bool = True,
     ) -> list[str]:
         if ctx.task_type == "compose_email":
-            return _extract_compose_email_fields(ctx, raw_text, normalized_text)
+            return _extract_compose_email_fields(ctx, raw_text, normalized_text, allow_unclassified_note=allow_unclassified_note)
         return _extract_generic_activity_fields(
             ctx,
             raw_text,
@@ -14507,12 +14507,13 @@ def _is_resume_reference_phrase(normalized_message: str) -> bool:
     return contains_any_phrase(normalized_message, _RESUME_REFERENCE_TRIGGER_PHRASES)
 
 
-def _extract_compose_email_fields(ctx: "ActiveTaskContext", raw_text: str, normalized_text: str) -> list[str]:
+def _extract_compose_email_fields(ctx: "ActiveTaskContext", raw_text: str, normalized_text: str, *, allow_unclassified_note: bool = True) -> list[str]:
     """Section 6/9: order-independent -- every detector below runs
     unconditionally against whatever text it's given, so one turn filling
     several fields at once ("é para o João Cardoso, professor de CGI...")
     works the same as info trickling in one fact per turn."""
     updated: list[str] = []
+    allow_unclassified_note = email_content_fragment(ctx, raw_text, related=allow_unclassified_note)
 
     pattern_match = _extract_role_course_name(raw_text)
     if pattern_match.get("role") and not ctx.entities.get("recipientRole"):
@@ -14599,25 +14600,14 @@ def _extract_compose_email_fields(ctx: "ActiveTaskContext", raw_text: str, norma
                     ctx.parameters["topic"] = topic_text
                     updated.append("topic")
 
-    # Section 13: once we know WHY (purpose) but not yet ABOUT WHAT (topic),
-    # an otherwise-unclassified continuation turn is captured as the topic
-    # itself -- content for the task, never routed to a general-knowledge
-    # explanation of whatever subject it happens to mention.
-    if ctx.parameters.get("purpose") and not ctx.parameters.get("topic") and not updated:
+    # Slot answers and content fragments require positive evidence, not just brevity.
+    if allow_unclassified_note and ctx.parameters.get("purpose") and not ctx.parameters.get("topic") and not updated:
         cleaned = raw_text.strip(" .,!?;:")
         if cleaned and len(cleaned.split()) <= 24:
             ctx.parameters["topic"] = cleaned
             updated.append("topic")
 
-    # Section 3/4/9 (fault-attribution phase): once the task already HAS a
-    # topic, a further unclassified fragment ("o funcionamento e as
-    # limitações", "as vantagens e desvantagens em relação ao Dijkstra")
-    # enriches the email as an additional key_point instead of being
-    # dropped -- this is what keeps turns 5/6 of the real conversation in
-    # TASK_CONTINUATION instead of falling to GENERAL_CONVERSATION. Genuine
-    # questions about the topic are filtered out earlier via
-    # _TASK_EXPLICIT_EXIT_PHRASES, before extraction ever reaches this point.
-    if ctx.parameters.get("topic") and not updated:
+    if allow_unclassified_note and ctx.parameters.get("topic") and not updated:
         cleaned = raw_text.strip(" .,!?;:")
         if cleaned and len(cleaned.split()) <= 24 and cleaned not in ctx.key_points:
             ctx.key_points.append(cleaned)
