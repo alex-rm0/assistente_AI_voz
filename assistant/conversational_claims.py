@@ -40,12 +40,24 @@ def guard_conversational_claims(reply, message, history, language, background=()
     contracts = {p: build_contract(p, [dict(source="CONVERSATION_HISTORY", text=c) for c in evidence
                                       if re.search(r"\b" + re.escape(p) + r"\b", c)]) for p in projects}
     kept, blocked = [], False
-    for sentence in re.findall(r"[^.!?]+[.!?]?", reply):
-        text = _normal(re.sub(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d|`[^`]*`', "", sentence.strip()))
+    claims = re.sub(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d|`[^`]*`', lambda m: " " * len(m[0]), reply)
+    for part in re.finditer(r"[^.!?]+[.!?]?", reply):
+        sentence = part[0]
+        text = _normal(claims[part.start():part.end()].strip())
         if re.match(r"^(?:if |se |perhaps |talvez |i (?:don't|do not) know|nao sei)", text):
             kept.append(sentence.strip())
             continue
         unsupported = False
+        if re.search(r"\b(?:you(?:'ve| have| are| were)(?: been)?|tens estado|andas|estas)\b.{0,24}\b(?:busy|occupied|ocupad[oa]|atarefad[oa])\b", text):
+            unsupported |= not any(re.search(
+                r"\b(?:i(?:'ve| have| am|'m| was)(?: been)?|tenho estado|ando|estou)\b.{0,24}\b(?:busy|occupied|ocupad[oa]|atarefad[oa])\b", c)
+                for c in evidence)
+        stay = re.search(r"\b(?:your (?:time|stay) in|tua estadia em) ([\w'-]+(?: [\w'-]+){0,3}?)(?= (?:been|is|has|was|tem|esta)\b|[.!?]|$)", text)
+        if stay:
+            location = re.escape(stay[1])
+            unsupported |= not any(re.search(
+                r"\b(?:i(?:'m| am| was|'ve been| have been)|estou|estive|tenho estado|moro|vivo)\b.*\b(?:in|em) " + location + r"\b", c)
+                for c in evidence)
         weather = re.search(_WEATHER, text)
         values = [pattern for pattern in _WEATHER_VALUES if weather and re.search(pattern, text[weather.start():])]
         if weather and values:

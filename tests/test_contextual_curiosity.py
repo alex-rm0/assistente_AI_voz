@@ -14,6 +14,34 @@ def build(tmp_path, language="en-GB", hour=20):
     return engine, local
 
 
+@pytest.mark.parametrize("reply", [
+    "It seems you've been a bit busy lately.",
+    "It's good to hear from you again. Has your time in Aveiro been keeping you busy?",
+    "Parece que tens estado ocupado ultimamente.",
+    "Como tem corrido a tua estadia em Coimbra?",
+])
+def test_reunion_does_not_prove_busyness_or_a_stay_in_a_profile_location(reply):
+    from assistant.conversational_claims import guard_conversational_claims
+    result = guard_conversational_claims(reply, "Ja nao falava contigo ha algum tempo.",
+        [{"role": "assistant", "content": "You've been busy in Aveiro."}], "en-GB",
+        ["Lives in Aveiro. Coimbra is his hometown."])
+    assert "busy" not in result and "ocupado" not in result and "estadia" not in result
+    assert "your time in" not in result
+
+
+@pytest.mark.parametrize("message,reply", [
+    ("I've been busy with university work.", "You've been busy lately."),
+    ("Tenho estado ocupado com trabalhos da faculdade.", "Tens estado ocupado ultimamente."),
+    ("I'm staying in Aveiro for work.", "How has your time in Aveiro been?"),
+    ("Estou em Coimbra esta semana.", "Como tem corrido a tua estadia em Coimbra?"),
+    ("Ja nao falava contigo.", "It's good to hear from you again. What have you been up to?"),
+    ("Ja nao falava contigo.", 'The example says: "You have been busy lately."'),
+])
+def test_reunion_guard_keeps_user_evidence_neutral_questions_and_quotes(message, reply):
+    from assistant.conversational_claims import guard_conversational_claims
+    assert guard_conversational_claims(reply, message, [], "en-GB") == reply
+
+
 @pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
 @pytest.mark.parametrize("message", ["Estou a beber um cha.", "Por agora nao quero mais perguntas.", "Foi um dia tranquilo."])
 def test_background_profile_is_not_a_menu_of_current_conversation_topics(monkeypatch, language, message):
