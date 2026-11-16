@@ -1,4 +1,4 @@
-"""Alexandre's core profile: a short private file that is always in the composer prompt.
+"""Private core notes, with topical details selected for conversational turns.
 
 North Star §5 (small core profile, always present) and §6 (privacy classes).
 The file lives outside git (data/profile/core_profile.md). It is read again
@@ -10,6 +10,8 @@ did before the profile existed.
 from __future__ import annotations
 
 import os
+import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -108,10 +110,65 @@ Estas notas não te autorizam a inventar nada para além do que lá está escrit
 """.strip()
 
 
-def about_alexandre_section(response_language: str) -> str:
+_CORE_LINE = (
+    r"\b(?:nome|name|idioma|language|fuso horario|timezone|time zone|tratamento)\s*:|"
+    r"\b(?:vive em|lives in|trata-o|trata-me)\b|"
+    r"\b(?:prefere|prefers?|preferencias?|preferences?) (?:respostas|responses?|answers?|de interacao)\b"
+)
+_TOPIC_ALIASES = (
+    {"estudo", "estuda", "estudos", "study", "studies", "studying", "curso", "course", "degree", "mestrado", "masters"},
+    {"universidade", "university"}, {"violoncelo", "cello"}, {"violino", "violin"},
+    {"voleibol", "volleyball"}, {"remo", "rowing"}, {"aguarela", "aguarelas", "watercolour", "watercolours"},
+    {"treinador", "coach"},
+)
+_CONVERSATION_WORDS = set("quero queria conversar conversa falar agora hoje mais pouco sobre para como what want "
+                          "would like about have been with just talk chat please that this your from estou tenho estamos".split())
+
+
+def _normal(text: str) -> str:
+    return "".join(ch for ch in unicodedata.normalize("NFKD", text.casefold()) if not unicodedata.combining(ch))
+
+
+def _profile_records(text: str) -> list[str]:
+    records, current = [], []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or re.match(r"^(?:[-*]|\d+[.)])\s", stripped):
+            if current:
+                records.append(" ".join(current))
+                current = []
+            if not stripped or stripped.startswith("#"):
+                continue
+        current.append(stripped)
+    if current:
+        records.append(" ".join(current))
+    return records
+
+
+def _profile_for_focus(text: str, focus: dict) -> str:
+    query = _normal(str(focus.get("message", "")) + " " + str(focus.get("selected_topic") or ""))
+    words = set(re.findall(r"\b\w{4,}\b", query)) - _CONVERSATION_WORDS
+    groups = [group for group in _TOPIC_ALIASES if words & group]
+    instrument = bool(re.search(r"\b(?:instrumento|instrument|instrumentos|instruments)\b", query))
+    training_question = "?" in query and bool(re.search(r"\b(?:treino|treinos|treinar|train|training)\b", query))
+    kept = []
+    for record in _profile_records(text):
+        normalized = _normal(record)
+        tokens = set(re.findall(r"\b\w{4,}\b", normalized))
+        if (re.search(_CORE_LINE, normalized) or words & tokens or any(tokens & group for group in groups)
+                or (instrument and re.search(r"\b(?:toca|plays?|instrumentos?|instruments?)\b", normalized))
+                or (training_question and re.search(r"\b(?:treina|treinos?|train|trains|training)\b", normalized))):
+            kept.append(record)
+    return "\n".join(kept)
+
+
+def about_alexandre_section(response_language: str, *, focus: dict | None = None) -> str:
     """The system-prompt section for the composer; "" when there is no profile."""
     profile = load_core_profile()
     if profile is None:
         return ""
+    text = profile.text if focus is None else _profile_for_focus(profile.text, focus)
+    if not text:
+        return ""
     template = _SECTION_EN if normalize_response_language(response_language) == ENGLISH_GB else _SECTION_PT
-    return template.format(profile=profile.text)
+    return template.format(profile=text)

@@ -7,6 +7,8 @@ from typing import Protocol
 
 from assistant.core_profile import about_alexandre_section, load_core_profile
 from assistant.conversation_guidance import (
+    conversation_focus,
+    conversation_focus_anchor,
     declined_topic_constraint,
     guard_declined_curiosity,
     guard_selected_question,
@@ -99,12 +101,17 @@ Do not talk about your own level of knowledge.
 """.strip()
 
 
-def _closing_line(request: ComposerRequest, *, english: bool) -> str:
+def _closing_line(request: ComposerRequest, *, english: bool, questions_paused=None) -> str:
     # Presence question discipline: as a system-message line alone it lost
     # to "Continue the conversation naturally as Echo." at the end of the
     # user message (7/9 real replies still ended with a question). When it
     # applies, that invitation is replaced by a short note in the same
     # position; the language anchor (_with_language_anchor) stays last.
+    if (request.intent in {"conversation", "general_conversation", "conversa_normal", "social"}
+            and (optional_question_constraint(request.user_message, request.history, paused=questions_paused)
+                 or (selected_question_goal(request.question_discipline_instruction)
+                     and declined_topic_constraint(request.user_message, request.history)))):
+        return "(Respond without an optional follow-up question.)" if english else "(Responde sem pergunta opcional.)"
     if request.question_discipline_instruction.startswith("CONTEXTUAL_CURIOSITY:"):
         anchor = question_goal_anchor(request.question_discipline_instruction, english)
         if anchor:
@@ -132,11 +139,11 @@ def _with_language_anchor(user_message: str, response_language: str) -> str:
     return user_message
 
 
-def _base_system_prompt(response_language: str) -> str:
+def _base_system_prompt(response_language: str, *, focus=None) -> str:
     base = _SYSTEM_PROMPT_EN if normalize_response_language(response_language) == ENGLISH_GB else _SYSTEM_PROMPT
     # R3 step 3: the core profile goes right after the base rules, in
     # compose() and regenerate(); without a profile the prompt is unchanged.
-    about = about_alexandre_section(response_language)
+    about = about_alexandre_section(response_language, focus=focus)
     return f"{base}\n\n{about}" if about else base
 
 _REGENERATION_INSTRUCTION = (
@@ -235,9 +242,9 @@ class ResponseComposer:
             generation_kwargs["task_profile"] = request.task_profile
 
         event = current_event(request.intent, request.user_message, request.history)
-        system_prompt = _system_prompt_for(request)
         conversational = request.intent in {"conversation", "general_conversation", "conversa_normal", "social"}
         questions_paused = self.optional_question_pause() if conversational and self.optional_question_pause is not None else None
+        system_prompt = _system_prompt_for(request, questions_paused=questions_paused)
         if conversational:
             refusal = declined_topic_constraint(request.user_message, request.history)
             if refusal and "DECLINED_TOPIC:" not in system_prompt:
@@ -252,7 +259,7 @@ class ResponseComposer:
             _mark_llm_source(self.llm, "RESPONSE_COMPOSER")
             _mark_llm_privacy(self.llm, *_privacy_for(request.intent, request.task_profile))
             reply = self.llm.chat(
-                _with_language_anchor(self._user_prompt(request), request.response_language),
+                _with_language_anchor(self._user_prompt(request, questions_paused=questions_paused), request.response_language),
                 history=request.history,
                 system_prompt=system_prompt,
                 **generation_kwargs,
@@ -334,7 +341,7 @@ class ResponseComposer:
         )
 
     @staticmethod
-    def _user_prompt(request: ComposerRequest) -> str:
+    def _user_prompt(request: ComposerRequest, *, questions_paused=None) -> str:
         # Phase 7.3.4 (section 1): these scaffolding labels used to be
         # hardcoded Portuguese regardless of response_language -- a real Qt
         # run showed that Portuguese-framed content in the USER-facing turn
@@ -346,6 +353,9 @@ class ResponseComposer:
         # fallback text, which is a separate, narrower fix (see e.g.
         # AssistantEngine._try_general_knowledge_query).
         english = normalize_response_language(request.response_language) == ENGLISH_GB
+        focus = conversation_focus_anchor(request.intent, request.user_message, request.history,
+                                          request.question_discipline_instruction, english=english,
+                                          questions_paused=questions_paused)
         if english:
             parts = [
                 f"Alexandre's message:\n{request.user_message.strip()}",
@@ -359,7 +369,9 @@ class ResponseComposer:
                     parts.append(f"Relevant facts:\n{facts}")
             if request.next_goal.strip():
                 parts.append(f"Next conversation goal:\n{request.next_goal.strip()}")
-            parts.append(_closing_line(request, english=True))
+            if focus:
+                parts.append(focus.strip())
+            parts.append(_closing_line(request, english=True, questions_paused=questions_paused))
             return "\n\n".join(parts)
         parts = [
             f"Mensagem do Alexandre:\n{request.user_message.strip()}",
@@ -373,18 +385,22 @@ class ResponseComposer:
                 parts.append(f"Factos relevantes:\n{facts}")
         if request.next_goal.strip():
             parts.append(f"Próximo objetivo da conversa:\n{request.next_goal.strip()}")
-        parts.append(_closing_line(request, english=False))
+        if focus:
+            parts.append(focus.strip())
+        parts.append(_closing_line(request, english=False, questions_paused=questions_paused))
         return "\n\n".join(parts)
 
 
-def _system_prompt_for(request: ComposerRequest) -> str:
+def _system_prompt_for(request: ComposerRequest, *, questions_paused=None) -> str:
     # Phase 7.3.4: _SYSTEM_PROMPT itself must never hardcode a language --
     # it used to also say "Fala em português de Portugal", which directly
     # contradicted this language_instruction whenever response_language was
     # en-GB (a real regression: the model would often obey the earlier,
     # more specific Portuguese line and ignore the later English one).
     # language_instruction is now the SOLE source of language authority.
-    parts = [_base_system_prompt(request.response_language)]
+    focus = conversation_focus(request.intent, request.user_message, request.history,
+                               request.question_discipline_instruction, questions_paused=questions_paused)
+    parts = [_base_system_prompt(request.response_language, focus=focus)]
     if request.intent_instruction.strip():
         parts.append(request.intent_instruction.strip())
     if request.question_discipline_instruction.strip():
