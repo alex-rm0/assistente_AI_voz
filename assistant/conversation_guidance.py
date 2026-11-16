@@ -174,9 +174,16 @@ def normalize(text):
     return "".join(c for c in unicodedata.normalize("NFKD", text.casefold()) if not unicodedata.combining(c))
 
 
+def _reopened_subject(message):
+    text = normalize(message).strip()
+    match = re.match(r"^(?:agora (?:ja )?(?:podemos|vamos|quero) falar (?:de|sobre)|"
+                     r"now (?:we can|let's) talk about) ([^.!?]+)", text)
+    return match[1].strip() if match else ""
+
+
 def is_open_invitation(message):
     text = normalize(message)
-    return any(p in text for p in ("o que podemos fazer", "que podemos fazer", "tens alguma ideia",
+    return bool(_reopened_subject(message)) or any(p in text for p in ("o que podemos fazer", "que podemos fazer", "tens alguma ideia",
         "queria conversar", "quero conversar", "so conversar", "what can we do", "what should we do", "just chat"))
 
 
@@ -292,6 +299,7 @@ def grounded_guidance(message, history, memory, personal_model, *, questions_pau
     if optional_question_constraint(message, history, paused=questions_paused):
         return "", []
     share = _personal_share(message)
+    reopened = _reopened_subject(message)
     if not is_open_invitation(message) and not share:
         return "", []
     users = [m["content"] for m in history[-6:] if m.get("role") == "user"] + [message]
@@ -301,7 +309,7 @@ def grounded_guidance(message, history, memory, personal_model, *, questions_pau
     evidence = []
     selected_goal = None
     declined = bool(declined_topic_constraint(message, history))
-    if not leisure and not share and not declined:
+    if not leisure and not share and not declined and not reopened:
         pending = getattr(memory, "_pending_tasks", None)
         if callable(pending):
             for task in pending(limit=2):
@@ -312,8 +320,15 @@ def grounded_guidance(message, history, memory, personal_model, *, questions_pau
     if not evidence and personal_model is not None and not declined:
         search = getattr(personal_model, "search_personal_model", None)
         if callable(search):
-            query = message if share else ("preferencias habitos" if leisure else "projetos objetivos preferencias")
-            for entry in search(query, limit=2):
+            query = reopened or (message if share else ("preferencias habitos" if leisure else "projetos objetivos preferencias"))
+            entries = search(query, limit=8 if reopened else 2)
+            if reopened and not entries:
+                entries = search("preferencias habitos projetos objetivos", limit=8)
+            for entry in entries:
+                if reopened:
+                    stems = {word[:4] for word in _topic_terms(reopened)}
+                    if not stems.intersection(word[:4] for word in _topic_terms(entry.description)):
+                        continue
                 if (_confirmed(entry) and normalize(entry.description) not in recent_questions):
                     goal = _question_goal(entry, history, personal_model) if is_open_invitation(message) else None
                     if is_open_invitation(message) and goal is None:

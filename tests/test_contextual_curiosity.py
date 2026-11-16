@@ -278,6 +278,27 @@ def test_user_can_explicitly_reopen_topic_without_a_permanent_ban():
     assert declined_topic_constraint("Quero só conversar.", []) == ""
 
 
+@pytest.mark.parametrize("reopen,fact,decline", [
+    ("Agora podemos falar de pintura. O que gostavas de saber?", "gosto de pintar aguarelas porque me acalma", "Nao me apetece falar de pintura hoje."),
+    ("Now we can talk about painting. What would you like to know?", "I enjoy painting because it helps me relax", "I don't want to talk about painting today."),
+])
+def test_reopened_topic_selects_an_unknown_gap_not_an_unrelated_interest(reopen, fact, decline):
+    model = SimpleNamespace(search_personal_model=lambda *a, **k: [preference("gosto de cozinhar"), preference(fact)])
+    instruction, sources = grounded_guidance(reopen, [{"role": "user", "content": decline}], None, model)
+    goal = goal_from(instruction)
+    assert goal["gap"] == "origin"
+    assert "cozinhar" not in goal["topic"]
+    assert sources == ["PERSONAL_MODEL"]
+
+
+def test_reopened_topic_does_not_override_question_pause_or_retrieve_unknown_topic():
+    model = SimpleNamespace(search_personal_model=lambda *a, **k: [preference()])
+    message = "Agora podemos falar de pintura. O que gostavas de saber?"
+    assert grounded_guidance(message, [], None, model, questions_paused=True) == ("", [])
+    instruction, sources = grounded_guidance("Agora podemos falar de fotografia.", [], None, model)
+    assert "QUESTION_GOAL:" not in instruction and sources == []
+
+
 def test_decline_does_not_block_an_explicit_new_subject_or_required_question():
     from assistant.response_composer import ComposerRequest, ResponseComposer
     reply = "When is the exam?"
