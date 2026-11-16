@@ -18,7 +18,7 @@ from assistant.agent import Agent, AgentContext, system_state_tool_intent
 from assistant.turn_input import TurnInput, respond_to_turn
 from assistant.ptpt_address import normalize_ptpt_address
 from assistant.personal_memory_commands import MemoryConsent, guard_memory_claim, handle_personal_memory, recall_project_facts
-from assistant.action_claims import detect_ungrounded_workspace_operation_claim as _detect_ungrounded_workspace_operation_claim, unsupported_send_claim, send_not_executed_response, unsupported_draft_edit_claim
+from assistant.action_claims import detect_ungrounded_workspace_operation_claim as _detect_ungrounded_workspace_operation_claim, unsupported_send_claim, send_not_executed_response, unsupported_draft_edit_claim, guard_external_access_claim
 from assistant.artifact_export import export_kind, presentation_to_text
 from assistant.writing_corrections import try_recipient_correction, extract_contextual_writing_recipient as _extract_contextual_writing_recipient
 from assistant.writing_continuity import is_email_resume_request, try_written_email_reference, writing_workflow_question as _writing_workflow_question
@@ -6900,6 +6900,10 @@ class AssistantEngine:
                         final_response_source = "LOCAL_SAFE_FALLBACK"
 
         send_claim = unsupported_send_claim(final_response, tools_used) if not technical else ""
+        if not technical and not tool_confirmation and final_response_source in {"RESPONSE_COMPOSER", "AGENT_DIRECT", "COMPOSER_REGENERATED"}:
+            guarded = guard_external_access_claim(final_response, self.response_language, tools_used)
+            if guarded != final_response:
+                final_response, final_response_source, self._last_response_blocked = guarded, "EXTERNAL_ACCESS_CLAIM_BLOCKED", True
         if final_response and not technical and not tool_confirmation:
             final_response = remove_unsolicited_greeting(final_response, history, user_message, self.response_language)
         claim_reason = send_claim or _detect_unsupported_tool_claim(final_response, tools_used)

@@ -30,6 +30,34 @@ def send_not_executed_response(language):
             "Não enviei o email. Posso preparar o rascunho, mas não consigo enviar emails.")
 
 
+def guard_external_access_claim(response, language, tools_used=()):
+    """No mailbox reader or remote Codex session is integrated in this runtime.
+
+    An unrelated tool or an earlier assistant assertion is not an access receipt.
+    Quoted drafts, denials and explicitly attributed user reports are not receipts
+    either, but they may be repeated as such without claiming live access.
+    """
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", unquoted_text(response)):
+        if (sentence.rstrip().endswith("?") or re.search(
+                r"\b(?:nao|nunca|not|never|haven't|hasn't|didn't|don't|can't|cannot)\b", sentence)
+                or re.match(r"\s*(?:you (?:said|told me)|disseste|segundo o que disseste)\b", sentence)):
+            continue
+        mailbox = re.search(r"\b(?:inbox|email account|mailbox|caixa de (?:email|correio)|conta de email)\b", sentence)
+        remote = re.search(r"\bi(?:'m| am|'ve| have)? (?:accessing|accessed)\b.*\b(?:remotely|remote|codex)\b", sentence)
+        access = re.search(r"\b(?:i(?:'ve| have)? (?:accessed|checked|read)|acedi|consultei|verifiquei)\b", sentence)
+        live_data = re.search(r"\b(?:has|have|contains?|tem|tens)\s+\d+\b|\b(?:is set to|address is|endereco e)\b", sentence)
+        shown = re.search(r"\b(?:here(?:'s| is)|aqui esta)\b", sentence)
+        if remote or (mailbox and (access or live_data or shown)):
+            if remote:
+                return ("I haven't accessed any remote folders. I can only describe files that were actually read."
+                        if language == "en-GB" else
+                        "N\u00e3o acedi a pastas remotas. S\u00f3 posso descrever ficheiros que tenham sido realmente lidos.")
+            return ("I haven't accessed your email account, so I can't verify its contents or address. I can help with an email draft."
+                    if language == "en-GB" else
+                    "N\u00e3o acedi \u00e0 tua conta de email, por isso n\u00e3o posso confirmar o conte\u00fado nem o endere\u00e7o. Posso ajudar com um rascunho.")
+    return response
+
+
 _REQUESTS = ("abre", "abrir", "mostra", "mostrar", "foca", "minimiza", "compacta", "esconde", "oculta")
 _SUCCESS = ("i opened", "esta a abrir", "abri", "ja abri", "minimizei", "minimizado", "escondi", "foquei", "esta em foco")
 _OPEN_REQUEST_RE = re.compile(r"^(?:please )?open\s|\b(?:can|could|would) you (?:please )?open\b|\bplease open\b")

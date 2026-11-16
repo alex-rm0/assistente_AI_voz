@@ -92,6 +92,43 @@ class PipelineLLM:
         return None
 
 
+@pytest.mark.parametrize("reply", [
+    "Here's your email inbox, Sir.",
+    "Your email inbox has 17 unread messages, with 5 notifications from the university.",
+    "I accessed the information from your email account.",
+    "Your email account is set to your university email address, 'invented@example.test'.",
+    "I'm accessing the Codex remotely. This is your personal project folder.",
+    "A tua caixa de email tem 17 mensagens por ler.",
+    "Acedi a tua conta de email.",
+])
+def test_live_session_external_access_claims_are_blocked_without_execution(tmp_path, reply):
+    engine, _, _, _ = make_engine(tmp_path)
+    engine._set_response_language("en-GB")
+    result = engine._finalize_response("A do mail, por favor.", reply, "RESPONSE_COMPOSER",
+                                       selected_path="GENERAL_CONVERSATION")
+    assert result != reply
+    assert "haven't accessed" in result
+    assert engine._last_response_blocked
+
+
+@pytest.mark.parametrize("reply", [
+    "I can help you write the email.",
+    "I haven't accessed your email account.",
+    "You said your inbox has 17 unread messages.",
+    'The draft says: "Your email inbox has 17 unread messages."',
+    "How many unread messages are in your inbox?",
+])
+def test_external_access_guard_preserves_denials_drafts_and_attributed_information(reply):
+    from assistant.action_claims import guard_external_access_claim
+    assert guard_external_access_claim(reply, "en-GB") == reply
+
+
+def test_unrelated_tool_does_not_authorize_mailbox_claims():
+    from assistant.action_claims import guard_external_access_claim
+    reply = "Your inbox has 17 unread messages."
+    assert guard_external_access_claim(reply, "en-GB", tools_used=("get_open_windows",)) != reply
+
+
 class PipelineMemory:
     def __init__(self) -> None:
         self.preferences: dict[str, str] = {}
