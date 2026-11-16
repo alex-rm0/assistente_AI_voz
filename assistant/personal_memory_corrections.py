@@ -21,7 +21,8 @@ def correct_saved_fact(engine, message, state):
     state.pending = ""
     project, field, new, old = match.groups()
     role = r"respons[a\u00e1]vel|person responsible|owner" if field in {"responsavel", "person responsible", "owner"} else r"treinador|coach"
-    pattern = re.compile(r"\b(?:" + role + r")\s+(?:e|is|chama-se)\s+" + re.escape(old.strip()) + r"\b", re.I)
+    pattern = re.compile(r"\b(?:" + role + r")\s+(?:e|is|chama-se)\s+" + re.escape(old.strip())
+                         + r"(?=[.;,!?]|$|\s+(?:e|and)\s+(?:o|a|the)\b)", re.I)
     model = engine.personal_model
     matches = []
     for entry in model.list_entries() if model is not None else []:

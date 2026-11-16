@@ -104,6 +104,15 @@ def test_ambiguous_correction_and_failed_write_never_confirm(memory_engine, monk
     assert local.calls == []
 
 
+def test_correction_does_not_replace_only_a_prefix_of_a_persons_name(memory_engine):
+    engine, local = memory_engine()
+    engine.respond("remember that o projeto Pauta e um portal. A responsavel e Ana Maria.")
+    reply = engine.respond("No projeto Pauta, corrige a responsavel: e Ines, nao Ana.")
+    assert "?" in reply
+    assert "Ana Maria" in engine.personal_model.list_entries()[0].description
+    assert local.calls == []
+
+
 @pytest.mark.parametrize("language,fact,yes,no", [
     ("en-GB", "My coach is Miguel Alfayate", "yes", "no"),
     ("pt-PT", "O meu treinador é Miguel Alfayate", "sim", "não"),
