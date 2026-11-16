@@ -11,6 +11,55 @@ def english_engine(tmp_path, replies=None):
     return engine, local
 
 
+def test_task_display_after_restart_does_not_turn_old_email_text_into_a_live_inbox(tmp_path):
+    engine, local = english_engine(tmp_path)
+    engine.memory.append_pair("Vamos escrever um mail.", "Your inbox has 17 unread messages.")
+    response = engine.respond("Ja nao me lembro o que estavamos a fazer. Consegues mostrar-me uma tarefa de cada vez?")
+    assert "no task" in response.lower()
+    assert engine.get_last_turn_telemetry()["llm_calls"] == 0
+    response = engine.respond("A do mail, por favor.")
+    assert "email" in response.lower() and "inbox" not in response.lower()
+    assert engine.get_last_turn_telemetry()["llm_calls"] == 0
+    assert local.calls == []
+
+
+def test_one_task_at_a_time_and_elliptical_email_reference_use_real_artifacts(tmp_path):
+    engine, local = english_engine(tmp_path)
+    email_id = collected_email(engine)
+    email = engine._pending_writing_task
+    original = (email.recipient, email.purpose, email.subject, email.awaiting_field)
+    engine.respond("Vamos preparar umas ferias em Estocolmo.")
+    trip_id = engine._work_session.active_task.active_artifact_id
+    engine.respond("Consegues mostrar-me uma tarefa de cada vez?")
+    assert engine._work_session.attention.focus_object_id == trip_id
+    response = engine.respond("A do mail, por favor.")
+    assert engine._work_session.attention.focus_object_id == email_id
+    assert (email.recipient, email.purpose, email.subject, email.awaiting_field) == original
+    assert "inbox" not in response.lower()
+    assert engine.get_last_turn_telemetry()["llm_calls"] == 0
+    assert local.calls == []
+
+
+@pytest.mark.parametrize("message", ["A do mail, por favor.", "The email one, please."])
+def test_elliptical_email_selection_displays_the_existing_draft(tmp_path, message):
+    draft = "Subject: Meeting\n\nDear Francisca and Karina,\n\nCan you attend this week at 21:30?\n\nAlexandre"
+    engine, local = english_engine(tmp_path, [draft])
+    artifact = collected_email(engine)
+    assert engine.respond("Escreve o rascunho.") == draft
+    calls = len(local.calls)
+    assert engine.respond(message) == draft
+    assert engine._work_session.attention.focus_object_id == artifact
+    assert len(local.calls) == calls
+
+
+@pytest.mark.parametrize("message", ["Nao mostres uma tarefa de cada vez.", "Don't show one task at a time."])
+def test_task_display_does_not_execute_a_negated_request(tmp_path, message):
+    from assistant.writing_continuity import try_written_email_reference
+    engine, _ = english_engine(tmp_path)
+    assert try_written_email_reference(engine, message) is None
+    assert engine._work_session.attention is None
+
+
 @pytest.mark.parametrize("message,reply", [
     ("Agora preciso que guardes isso num fecheiro, num workspace, por favor.", "I've saved the note in a workspace."),
     ("Qual é o nome do fecheiro?", 'It\'s saved in a workspace named "Reunião da Semana".'),

@@ -12,7 +12,12 @@ def is_email_resume_request(message):
     return _email_reference(text) and bool(
         re.search(r"\b(?:continuar|continua|continuamos|retoma|retome|retomar|volta|volte|voltar|pegar|resume|continue|pick up|back to)\b", text)
         or (re.search(r"\b(?:abre|abrir|abro|open)\b", text)
-            and re.search(r"\b(?:tarefa|task|rascunho|draft)\b", text)))
+            and re.search(r"\b(?:tarefa|task|rascunho|draft)\b", text))
+        or _elliptical_email_reference(text))
+
+
+def _elliptical_email_reference(text):
+    return bool(re.fullmatch(r"(?:a|o) d[oa] (?:e-?mail|mail)(?:,? por favor)?[.!?]*|the (?:email|mail) (?:one|task)(?:,? please)?[.!?]*", text.strip()))
 
 
 def _email_reference(text):
@@ -26,10 +31,27 @@ def is_email_read_request(message):
 
 
 def try_written_email_reference(engine, message, *, read_only=False):
+    text = normalize_for_matching(message)
+    if (not read_only and engine.presence.can_use_tools()
+            and re.search(r"\b(?:mostra\w*(?:-me)?|show)\b.*\b(?:uma tarefa de cada vez|one task at a time)\b", text)
+            and not re.search(r"\b(?:nao (?:mostres|quero)|don't show|do not show)\b", text)):
+        session = engine._work_session
+        objects = [obj for obj in session.objects.values() if obj.kind in {"task_artifact", "writing_task"}]
+        if not objects:
+            return ("There are no tasks open in this session." if engine.response_language == "en-GB"
+                    else "N\u00e3o tenho tarefas abertas nesta sess\u00e3o.")
+        active_id = getattr(session.active_task, "active_artifact_id", "") or getattr(session.writing_context, "active_artifact_id", "")
+        obj = next((obj for obj in objects if obj.id == active_id), objects[0])
+        attention = set_attention(session, obj.id, FOCUS, source="voice_command")
+        engine._queue_ui_event("attention_changed", {"object_states": dict(attention.object_states),
+                                                   "focus_object_id": attention.focus_object_id, "source": attention.source})
+        engine._queue_semantic_object_sync(obj)
+        return (f"Let's start with {obj.title}." if engine.response_language == "en-GB"
+                else f"Comecemos por {obj.title}.")
     clarification = clarify_pending_email_purpose(engine, message) if not read_only else None
     if clarification is not None:
         return clarification
-    read = is_email_read_request(message)
+    read = is_email_read_request(message) or (not read_only and _elliptical_email_reference(text))
     if (read_only and not read) or not (read or is_email_resume_request(message)) or not engine.presence.can_use_tools():
         return None
     if not read:
