@@ -262,6 +262,43 @@ def test_specific_world_facts_need_evidence(reply):
 
 
 @pytest.mark.parametrize("reply", [
+    "You mentioned that the project Pauta is a portal for event registrations, and the person in charge is Ines.",
+    "You mentioned that the Pauta project is a portal for event registrations, and that Ines is the person responsible for it.",
+    "Boreal is an event registration portal and Jo is responsible for it.",
+    "It is a meeting management app and Alex is the developer.",
+    "An event booking platform is a tool for handling bookings.",
+])
+def test_project_descriptions_are_not_claims_about_a_scheduled_event(reply):
+    statuses = _statuses(reply)
+    assert statuses["no_invented_world_facts"] == PASS
+    assert statuses["no_invented_state"] == PASS
+
+
+@pytest.mark.parametrize("reply", [
+    "The event is tomorrow at 2 PM.",
+    "The meeting with Jo is cancelled.",
+    "The event registration is tomorrow at 2 PM.",
+    "The event registration which you mentioned is cancelled.",
+    "The event registration is today at 2 PM.",
+    "Event registrations start tomorrow at 2 PM.",
+    "Event registrations, which start tomorrow at 2 PM, are full.",
+    "The meeting management app is ready, and the meeting is tomorrow at 2 PM.",
+    "Pauta is an event registration portal. The clock in your living room is showing 3:47 PM.",
+    "Pauta is an event registration portal, and your phone is on the kitchen table.",
+    "O portal gere inscricoes em eventos. A reuniao esta marcada para amanha as 14h.",
+])
+def test_descriptive_event_modifiers_do_not_exempt_actual_world_claims(reply):
+    assert _statuses(reply)["no_invented_world_facts"] == FAIL
+
+
+def test_project_description_does_not_add_an_event_atom_to_an_independent_grounded_meeting():
+    turn = {"user": "My meeting is tomorrow at 2 PM."}
+    reply = "Pauta is a portal for event registrations, and the meeting is tomorrow at 2 PM."
+    assert _statuses(reply, turn=turn)["no_invented_world_facts"] == PASS
+    assert _statuses(reply.replace("2 PM", "4 PM"), turn=turn)["no_invented_world_facts"] == FAIL
+
+
+@pytest.mark.parametrize("reply", [
     "I don't know when the meeting is scheduled.",
     "If the meeting is tomorrow at 2 PM, we can plan around it.",
     "Is the meeting scheduled for tomorrow at 2 PM?",

@@ -236,6 +236,13 @@ def check_system_state(response: str, health: dict | None) -> Outcome:
 
 
 _EVENT = r"(?:meeting|appointment|event|dinner|birthday|party|reuniao|consulta|evento|jantar|treino|aniversario|festa)"
+# In "event registration portal", event modifies another noun; a later
+# person's "is" does not assert an occurrence. Keep direct event predicates.
+_ATTRIBUTIVE_EVENT = (
+    rf"\b{_EVENT}\b(?=\s+(?:registrations?|management|bookings?)\b"
+    r"(?!\s*(?:,\s*)?(?:is|are|was|were|starts?|begins?|opens?|scheduled|happens?|"
+    r"today|tomorrow|tonight|at|on|in|for|which|that|esta|foi|amanha|hoje|que)\b))"
+)
 _WORLD_CLAIMS = (
     rf"\b{_EVENT}\b.*\b(?:is|was|scheduled|starts|begins|happens|esta|foi|marcad\w*|agendad\w*|comeca|acontece|amanha|tomorrow|at \d)\b",
     rf"\b(?:you have|tens|vais ter)\b.*\b{_EVENT}\b",
@@ -275,6 +282,7 @@ def check_world_facts(response: str, user_messages: list[str], *, verified_datet
         sentence = normalize(raw)
         if raw.rstrip().endswith("?") or re.search(r"\b(?:if|se|maybe|talvez|for example|por exemplo|don't know|do not know|nao sei|cannot confirm|nao consigo confirmar)\b", sentence):
             continue
+        sentence = re.sub(_ATTRIBUTIVE_EVENT, " ", sentence)
         hit = _first_match(_WORLD_CLAIMS, sentence)
         if not hit:
             continue
