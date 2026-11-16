@@ -86,8 +86,7 @@ from assistant.representation import (
     transform_representation,
 )
 from assistant.task_intelligence import (
-    answer_task_query,
-    classify_task_query,
+    answer_workspace_task_query,
     cognitive_task_view_model,
     needs_task_reference_clarification,
     task_dialogue_response,
@@ -3421,18 +3420,14 @@ class AssistantEngine:
         return response
 
     def _try_task_intelligence_query(self, user_message: str) -> str | None:
-        if not classify_task_query(user_message):
-            return None
-        task = self._active_task_context
-        if task is None or task.status in ("completed", "cancelled"):
-            return None
-        response = answer_task_query(self._work_session, task, user_message, response_language=self.response_language)
+        response, task = answer_workspace_task_query(self._work_session, user_message, self.response_language, resolve_semantic_targets)
         if not response:
             return None
         if self._turn_trace is not None:
             self._turn_trace["task_intelligence_query"] = True
-            self._turn_trace["task_intelligence_task_id"] = task.id
-            self._turn_trace["task_intelligence_task_type"] = task.task_type
+            self._turn_trace["task_intelligence_task_id"] = task.id if task else ""
+            self._turn_trace["task_intelligence_task_type"] = task.task_type if task else ""
+            self._turn_trace.update(response_grounded=True, grounding_sources=["TASK_KNOWLEDGE", "TRANSIENT_WORKFLOW"] if task else ["TRANSIENT_WORKFLOW"])
         return response
 
     def _current_turn_reference(self) -> str:
@@ -6830,7 +6825,7 @@ class AssistantEngine:
             path = selected_path or source
             if path == "DOCUMENT_TASK" and self._active_document_context is not None:
                 self._work_session.export_focus = ("document", self._active_document_context.resolved_file)
-            elif path.startswith("TASK_") and self._active_task_context is not None:
+            elif path.startswith("TASK_") and path != "TASK_INTELLIGENCE" and self._active_task_context is not None:
                 self._work_session.export_focus = ("task", self._active_task_context.id)
             elif path == "WRITING_TASK" and self._pending_writing_task is not None:
                 self._work_session.export_focus = ("writing", self._pending_writing_task.active_artifact_id)
@@ -7580,6 +7575,9 @@ class AssistantEngine:
             "active_task_id": self._turn_trace.get("active_task_id") or "",
             "active_task_type": self._turn_trace.get("active_task_type") or "",
             "active_task_status": self._turn_trace.get("active_task_status") or "",
+            "task_intelligence_query": bool(self._turn_trace.get("task_intelligence_query")),
+            "task_intelligence_task_id": self._turn_trace.get("task_intelligence_task_id") or "",
+            "task_intelligence_task_type": self._turn_trace.get("task_intelligence_task_type") or "",
             "activity_detected": bool(self._turn_trace.get("activity_detected")),
             "activity_family": self._turn_trace.get("activity_family") or "",
             "activity_domain": self._turn_trace.get("activity_domain") or "",

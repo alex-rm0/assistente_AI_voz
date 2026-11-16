@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
 from difflib import SequenceMatcher
 from typing import Any
 
 from assistant.response_language import localize, localize_task_goal
+from assistant.interaction_primitives import resume_target_from_message
 from assistant.text_matching import contains_any_phrase, normalize_for_matching
 
 
@@ -165,7 +167,8 @@ def classify_task_query(message: str) -> str:
         ),
     ):
         return "known"
-    if contains_any_phrase(normalized, ("o que falta decidir", "que falta decidir", "decisoes em aberto", "decisões em aberto")):
+    if contains_any_phrase(normalized, ("o que falta decidir", "que falta decidir", "o que ficou por decidir", "decisoes em aberto", "decisões em aberto",
+                                        "what remains undecided", "what is left to decide", "what do we still need to decide")):
         return "decisions"
     if contains_any_phrase(normalized, ("o que ainda falta", "o que falta saber", "ainda nao sabemos", "ainda não sabemos", "precisas de saber")):
         return "unknowns"
@@ -197,6 +200,65 @@ def classify_task_query(message: str) -> str:
     if contains_any_phrase(normalized, ("proximo passo", "próximo passo", "o que temos de organizar", "que temos de organizar")):
         return "next_step"
     return ""
+
+
+def answer_workspace_task_query(work_session, message, response_language, resolve_targets):
+    """Consult a referenced live task without resuming it or modifying its state."""
+    query = classify_task_query(message)
+    if not query:
+        return None, None
+    tasks = {task.id: task for task in [work_session.active_task, *work_session.paused_task_stack]
+             if task is not None and task.status not in {"completed", "cancelled"}}
+    normalized = normalize_for_matching(message)
+    scope = re.sub(r"\bdecidir\b", "", normalized)
+    family = resume_target_from_message(re.sub(r"\b(?:holidays?|trips?|travel)\b", "ferias", scope))
+    if contains_any_phrase(normalized, ("comparacao", "comparison")):
+        family = "generic_comparison"
+    resolution = resolve_targets(message, work_session, "task_query")
+    matches = {match.task_id for match in resolution.matches if match.task_id in tasks}
+    explicit_matches = {match.task_id for match in resolution.matches if match.task_id in tasks and match.confidence >= 0.9}
+    knowledge_by_task = work_session.knowledge.get("task_knowledge", {})
+    def destination(task):
+        return str(task.parameters.get("destination") or _latest_value(knowledge_by_task.get(task.id, []), "trip", "destination") or "")
+    named = {task.id for task in tasks.values() if destination(task) and contains_any_phrase(normalized, (normalize_for_matching(destination(task)),))}
+    explicit_reference = bool(family or matches or named)
+    if family:
+        candidates = [task for task in tasks.values() if task.task_type == family]
+        narrowed = [task for task in candidates if task.id in named or task.id in explicit_matches]
+        specific_trip = re.search(r"\b(?:ferias|viagem|holidays?|trip)\s+(?:a|para|em|de|to|in)\s+.+", normalized)
+        candidates = narrowed if specific_trip else (narrowed or candidates)
+    elif matches or named:
+        candidates = [task for task in tasks.values() if task.id in (matches or named)]
+    else:
+        candidates = [work_session.active_task] if work_session.active_task and work_session.active_task.id in tasks else []
+    english = response_language == "en-GB"
+    if not candidates:
+        if family:
+            return ("No matching trip task is available in this session." if english and family == "plan_trip" else
+                    "No matching task is available in this session." if english else
+                    "N\u00e3o tenho uma tarefa correspondente dispon\u00edvel nesta sess\u00e3o."), None
+        return None, None
+    if len(candidates) > 1 or resolution.ambiguous:
+        labels = []
+        for task in candidates[:3]:
+            obj = work_session.objects.get(task.active_artifact_id)
+            label = destination(task) or (obj.title if obj else task.goal)
+            labels.append(label)
+        options = (" or " if english else " ou ").join(labels)
+        return ((f"Which task do you mean: {options}?" if english else f"A que tarefa te referes: {options}?"), None)
+    task = candidates[0]
+    # Deriving a recommendation can refresh caches; a read must not affect either task.
+    view = deepcopy(work_session)
+    target = deepcopy(task)
+    knowledge = _knowledge_with_task_fields(target, _active_entries(task_knowledge(view, target.id)))
+    view.knowledge["task_knowledge"][target.id] = knowledge
+    response = (_format_unknowns(target, knowledge, response_language)
+                if explicit_reference and query == "decisions" and target.task_type == "plan_trip" else
+                answer_task_query(view, target, message, response_language))
+    place = destination(task)
+    if explicit_reference and place and response:
+        response = (f"For {place}, " if english else f"Para {place}, ") + response[0].lower() + response[1:]
+    return response, task
 
 
 def answer_task_query(work_session, task, message: str, response_language: str = "pt-PT") -> str:
