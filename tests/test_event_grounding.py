@@ -166,6 +166,11 @@ def test_generic_projects_do_not_need_a_personal_project_record(reply):
     assert compose("Ainda so desenhei a arquitetura do Atlas.", reply)[0] == reply
 
 
+def test_english_project_predicate_is_not_part_of_its_name():
+    reply = "Could the Atlas project also manage waterways?"
+    assert compose("Quero conversar.", reply, facts=["My Atlas project manages regattas."])[0] == reply
+
+
 def test_indefinite_word_does_not_excuse_a_personal_project_presupposition():
     reply = "Continuas a trabalhar num projeto de arquitetura?"
     assert compose("Foi um dia tranquilo.", reply)[0] == "I see."

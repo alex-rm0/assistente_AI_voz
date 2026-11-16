@@ -118,9 +118,12 @@ def guard_explicit_grandparent(message: str, reply: str, language: str) -> str:
 
 
 def _project_labels(text: str) -> set[str]:
-    labels = re.findall(r"\b(?:projeto|projecto|project)\s*(?::\s*|\s+(?:(?:de|do|da|called|named) )?)([\w-]+)", text)
     word = r"(?!(?:the|my|your|that|for|of|on|in|with|about)\b)[\w-]+"
-    labels += re.findall(rf"\b(?:my|your|the|that) ({word}(?: {word}){{0,3}}) project\b", text)
+    before = list(re.finditer(rf"\b(?:my|your|the|that) ({word}(?: {word}){{0,3}}) project\b", text))
+    labels = [match[1] for match in before]
+    # In 'the Atlas project also ...', 'also' is a predicate, not a second name.
+    labels += [match[1] for match in re.finditer(r"\b(?:projeto|projecto|project)\s*(?::\s*|\s+(?:(?:de|do|da|called|named) )?)([\w-]+)", text)
+               if not any(prefix.start() <= match.start() < prefix.end() for prefix in before)]
     return {label for label in labels if label not in {
         "is", "was", "e", "era", "de", "of", "for", "para", "a", "the", "my", "your", "meu", "teu",
         "going", "coming", "progressing", "doing", "on", "in", "with", "about", "to", "at",
