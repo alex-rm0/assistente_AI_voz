@@ -7,6 +7,7 @@ import re
 import unicodedata
 
 from assistant.project_recall_fidelity import build_contract
+from assistant.core_profile import _TOPIC_ALIASES
 
 
 def _normal(text):
@@ -20,6 +21,52 @@ def _positive(text, *, allow_negative=False):
             and "?" not in text and not re.search(
                 r"\b(?:talvez|maybe|if|se|ontem|yesterday|might|could|gostava|considering)\b", c)
             and (allow_negative or not re.search(denied, c))]
+
+
+_GOAL_ACTIONS = (r"improv\w*|melhor\w*|aperfeico\w*", r"learn\w*|aprend\w*", r"understand\w*|perceb\w*|compreend\w*")
+_GOAL_USER = r"(?:i (?:want to|would like to|am interested in)|i'd like to|i'm interested in|quero|gost(?:ava|aria) de|tenho interesse em)"
+_GOAL_YOU = r"(?:you (?:want to|would like to|are interested in)|you'd like to|you're interested in|queres|gost(?:avas|arias) de|tens interesse em)"
+
+
+def _personal_goals(text, subject, *, denied=False):
+    # A closed predicate check, not a general translator or inference engine.
+    text = _normal(re.sub(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d|`[^`]*`', "", text))
+    for clause in re.split(r"[.!?;:\n]", text):
+        negative = r"\b(?:do not|don't|didn't|no longer|nao|not|never)\s+"
+        if bool(re.search(negative, clause)) != denied:
+            continue
+        clause = re.sub(negative, "", clause)
+        for action, pattern in enumerate(_GOAL_ACTIONS):
+            match = re.search(r"\b" + subject + r" (?:" + pattern + r")\b(.*)", clause)
+            if match and not re.search(r"\b(?:if|se|talvez|maybe|might)\b", clause[:match.start()]):
+                words = set(re.findall(r"\b\w{4,}\b", match[1]))
+                words -= {"your", "minha", "meus", "minhas", "skills", "skill", "technique", "techniques", "tecnica", "tecnicas",
+                          "novas", "novos", "with", "about", "this", "that", "them", "more", "some", "para", "mais"}
+                terms = {word.rstrip("s") for word in words}
+                terms.update("alias:" + str(i) for i, group in enumerate(_TOPIC_ALIASES) if words & group)
+                yield action, terms
+
+
+def guard_personal_goal_claims(reply, message, history, language, background=()):
+    """An interest or Echo's previous reply is not a user-requested learning goal."""
+    sources = [*background, *(m.get("content", "") for m in history if m.get("role") == "user"), message]
+    goals = []
+    for source in sources:
+        if "?" in source:
+            continue
+        for action, terms in _personal_goals(source, _GOAL_USER, denied=True):
+            goals = [(known, subjects) for known, subjects in goals if action != known or not terms & subjects]
+        goals.extend(_personal_goals(source, _GOAL_USER))
+    kept, blocked = [], False
+    masked = re.sub(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d|`[^`]*`', lambda m: " " * len(m[0]), reply)
+    for part in re.finditer(r"[^.!?]+[.!?]?", reply):
+        text = masked[part.start():part.end()]
+        claims = list(_personal_goals(text, _GOAL_YOU)) if not part[0].endswith("?") else []
+        if any(not any(action == known and terms & subjects for known, subjects in goals) for action, terms in claims):
+            blocked = True
+        else:
+            kept.append(part[0].strip())
+    return (" ".join(kept) or ("I see." if language == "en-GB" else "Percebo.")) if blocked else reply
 
 
 _WEATHER_VALUES = (r"\b(?:sol|ensolarad\w*|sunny|sunshine)\b", r"\b(?:chover|chuva|rainy|raining)\b",

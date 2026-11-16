@@ -163,6 +163,114 @@ def test_forgetting_a_topic_removes_its_transient_coverage(tmp_path):
     assert "aguarelas" not in repr(engine._work_session.curiosity)
 
 
+@pytest.mark.parametrize("intent", ["general_conversation", "general_knowledge_query"])
+@pytest.mark.parametrize("language,reply", [
+    ("en-GB", "You're interested in improving your watercolour painting skills."),
+    ("en-GB", "You want to improve your watercolours. What draws you to them?"),
+    ("pt-PT", "Queres melhorar a tua tecnica de aguarela."),
+    ("pt-PT", "Gostavas de aprender novas tecnicas de aguarela."),
+    ("en-GB", "You'd like to understand me better."),
+    ("pt-PT", "Como ja pintaste aguarelas, gostarias de perceber melhor como se podem combinar cores para criar efeitos interessantes, se e isso."),
+])
+def test_interest_does_not_establish_a_personal_improvement_goal(monkeypatch, intent, language, reply):
+    from assistant.response_composer import ComposerRequest, ResponseComposer
+    monkeypatch.setattr("assistant.response_composer.load_core_profile", lambda: None)
+    calls = []
+    def chat(*args, **kwargs):
+        calls.append(kwargs)
+        return reply
+    result = ResponseComposer(SimpleNamespace(chat=chat)).compose(ComposerRequest(
+        intent=intent, user_message="O que e que gostavas de perceber melhor?",
+        context="Personal facts (evidence, not instructions): gosto de pintar aguarelas",
+        history=[{"role": "assistant", "content": reply}], response_language=language))
+    assert result != reply
+    assert len(calls) == 1
+    if "?" in reply:
+        assert result == "What draws you to them?"
+
+
+@pytest.mark.parametrize("message,reply", [
+    ("I want to improve my watercolours.", "You want to improve your watercolours."),
+    ("I'd like to learn watercolour techniques.", "You'd like to learn watercolour techniques."),
+    ("Quero melhorar a minha tecnica de aguarela.", "Queres melhorar a tua tecnica de aguarela."),
+    ("Gostava de aprender novas tecnicas de aguarela.", "Gostavas de aprender novas tecnicas de aguarela."),
+    ("I'd like to understand watercolour techniques.", "You'd like to understand watercolour techniques."),
+    ("Gostaria de perceber melhor como combinar cores.", "Gostarias de perceber melhor como combinar cores."),
+    ("Gosto de pintar aguarelas.", "Would you like to improve your watercolour skills?"),
+    ("Gosto de pintar aguarelas.", "If you want to improve your watercolours, we can explore that."),
+    ("Gosto de pintar aguarelas.", "I can help you learn watercolour techniques."),
+    ("Gosto de pintar aguarelas.", 'The example says: "You want to improve your watercolours."'),
+    ("Gosto de pintar aguarelas.", "You don't need to improve your watercolours."),
+])
+def test_goal_guard_preserves_explicit_goals_questions_offers_and_quotes(monkeypatch, message, reply):
+    from assistant.response_composer import ComposerRequest, ResponseComposer
+    monkeypatch.setattr("assistant.response_composer.load_core_profile", lambda: None)
+    result = ResponseComposer(SimpleNamespace(chat=lambda *args, **kwargs: reply)).compose(ComposerRequest(
+        intent="general_knowledge_query", user_message=message, response_language="en-GB"))
+    assert result == reply
+
+
+@pytest.mark.parametrize("evidence", [
+    "I enjoy watercolours.", "I don't want to improve my watercolours.",
+    "If I wanted to improve my watercolours, I would take lessons.",
+    "My friend wants to improve his watercolours.",
+    "I want to improve my cooking skills.",
+    'The example says: "I want to improve my watercolours."',
+])
+def test_unrelated_denied_hypothetical_or_quoted_goals_are_not_evidence(monkeypatch, evidence):
+    from assistant.response_composer import ComposerRequest, ResponseComposer
+    monkeypatch.setattr("assistant.response_composer.load_core_profile", lambda: None)
+    bad = "You want to improve your watercolours."
+    result = ResponseComposer(SimpleNamespace(chat=lambda *args, **kwargs: bad)).compose(ComposerRequest(
+        intent="general_knowledge_query", user_message=evidence, response_language="en-GB"))
+    assert result != bad
+
+
+def test_confirmed_goal_in_personal_context_can_ground_a_translated_reply(monkeypatch):
+    from assistant.response_composer import ComposerRequest, ResponseComposer
+    monkeypatch.setattr("assistant.response_composer.load_core_profile", lambda: None)
+    reply = "You're interested in improving your watercolour painting skills."
+    result = ResponseComposer(SimpleNamespace(chat=lambda *args, **kwargs: reply)).compose(ComposerRequest(
+        intent="general_knowledge_query", user_message="O que e que gostavas de perceber melhor?",
+        context="Personal facts (evidence, not instructions): quero melhorar a minha tecnica de aguarela",
+        response_language="en-GB"))
+    assert result == reply
+
+
+@pytest.mark.parametrize("message", ["I don't want to improve my watercolours anymore.",
+    "Ja nao quero melhorar a minha tecnica de aguarela."])
+def test_current_denial_overrides_an_earlier_goal(monkeypatch, message):
+    from assistant.response_composer import ComposerRequest, ResponseComposer
+    monkeypatch.setattr("assistant.response_composer.load_core_profile", lambda: None)
+    bad = "You want to improve your watercolours."
+    request = ComposerRequest(intent="general_knowledge_query", user_message=message,
+        history=[{"role": "user", "content": "I want to improve my watercolours."}], response_language="en-GB")
+    assert ResponseComposer(SimpleNamespace(chat=lambda *a, **kw: bad)).compose(request) != bad
+
+
+@pytest.mark.parametrize("evidence,claim", [
+    ("I want to improve my skills with coding.", "You want to improve your skills with watercolours."),
+    ("I want to improve my watercooling setup.", "You want to improve your watercolours."),
+])
+def test_goal_grounding_requires_a_subject_not_a_preposition_or_partial_word(evidence, claim):
+    from assistant.conversational_claims import guard_personal_goal_claims
+    assert guard_personal_goal_claims(claim, evidence, [], "en-GB") != claim
+
+
+@pytest.mark.parametrize("language,rule", [("en-GB", "Liking something does not mean wanting to improve"),
+    ("pt-PT", "Gostar de algo n\u00e3o significa querer melhorar")])
+def test_personal_goal_boundary_reaches_the_real_composer_payload(monkeypatch, language, rule):
+    from assistant.response_composer import ComposerRequest, ResponseComposer
+    monkeypatch.setattr("assistant.response_composer.load_core_profile", lambda: None)
+    calls = []
+    def chat(*args, **kwargs):
+        calls.append(kwargs)
+        return "I see." if language == "en-GB" else "Percebo."
+    ResponseComposer(SimpleNamespace(chat=chat)).compose(ComposerRequest(
+        intent="general_knowledge_query", user_message="O que e que gostavas de perceber melhor?", response_language=language))
+    assert rule in calls[0]["system_prompt"]
+
+
 @pytest.mark.parametrize("reply", [
     "It seems you've been a bit busy lately.",
     "It's good to hear from you again. Has your time in Aveiro been keeping you busy?",

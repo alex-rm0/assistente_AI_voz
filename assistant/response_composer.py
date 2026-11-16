@@ -17,7 +17,7 @@ from assistant.conversation_guidance import (
     selected_question_goal,
 )
 from assistant.event_grounding import current_event, guard_explicit_grandparent, guard_project_question
-from assistant.conversational_claims import guard_conversational_claims
+from assistant.conversational_claims import guard_conversational_claims, guard_personal_goal_claims
 from assistant.personal_facts import missing_personal_fact_reply
 from assistant.personal_memory_commands import guard_memory_claim, relevant_personal_request
 from assistant.privacy import PERSONAL, PRIVATE
@@ -65,6 +65,7 @@ Não fales como se tivesses vivido o que aconteceu ao Alexandre.
 Não invertas nem minimizes más notícias.
 Não transformes automaticamente uma partilha numa lição, plano ou discurso motivacional.
 Não assumas que o Alexandre quer celebrar, planear ou receber conselhos, salvo se ele o pedir.
+Gostar de algo não significa querer melhorar ou aprender técnicas. Não atribuas esse objetivo sem uma declaração do Alexandre sobre o mesmo assunto; uma resposta tua anterior não é fonte.
 Não uses entusiasmo exagerado nem fecha a conversa com "precisas de mais alguma coisa?".
 
 Faz no máximo uma pergunta. Quando a mensagem for apenas uma partilha, podes responder sem pergunta.
@@ -92,6 +93,7 @@ Do not speak as if you had lived what happened to Alexandre.
 Do not reverse or minimise bad news.
 Do not automatically turn something shared into a lesson, plan or motivational speech.
 Do not assume Alexandre wants to celebrate, plan or receive advice, unless he asks for it.
+Liking something does not mean wanting to improve or learn techniques. Do not assign that goal without Alexandre stating it about the same subject; your own earlier reply is not evidence.
 Do not use exaggerated enthusiasm or close the conversation with "do you need anything else?".
 
 Ask at most one question. When the message is just something shared, you can reply without a question.
@@ -286,6 +288,9 @@ class ResponseComposer:
 
         if event is not None:
             reply = event.guard(reply, request.response_language)
+        if conversational or request.intent == "general_knowledge_query":
+            reply = guard_personal_goal_claims(reply, request.user_message, request.history,
+                                               request.response_language, _personal_evidence(request))
         if conversational:
             reply = guard_conversational_claims(reply, request.user_message, request.history,
                                                request.response_language, _personal_evidence(request))
