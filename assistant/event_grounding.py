@@ -117,6 +117,51 @@ def guard_explicit_grandparent(message: str, reply: str, language: str) -> str:
     return reply
 
 
+def _project_labels(text: str) -> set[str]:
+    labels = re.findall(r"\b(?:projeto|projecto|project)\s*(?::\s*|\s+(?:(?:de|do|da|called|named) )?)([\w-]+)", text)
+    word = r"(?!(?:the|my|your|that|for|of|on|in|with|about)\b)[\w-]+"
+    labels += re.findall(rf"\b(?:my|your|the|that) ({word}(?: {word}){{0,3}}) project\b", text)
+    return {label for label in labels if label not in {
+        "is", "was", "e", "era", "de", "of", "for", "para", "a", "the", "my", "your", "meu", "teu",
+        "going", "coming", "progressing", "doing", "on", "in", "with", "about", "to", "at",
+    }}
+
+
+def guard_project_question(reply: str, evidence: list[str], language: str) -> str:
+    """Reject bounded named-project presuppositions, not open discovery questions."""
+    sentences = re.findall(r"[^.!?]+[.!?]?", reply)
+    if not any(part.endswith("?") and _project_labels(_normal(part)) for part in sentences):
+        return reply
+    known = set()
+    for item in evidence:
+        for clause in re.findall(r"[^.!?;\n]+[.!?;\n]?", _normal(_relation_text(item))):
+            if clause.endswith("?") or re.search(
+                r"\b(?:talvez|perhaps|maybe|if|se|nao tenho|nao existe|nao e (?:o )?meu|"
+                r"don't have|do not have|i have no|not my|doesn't exist|does not exist)\b", clause
+            ):
+                continue
+            # An owned project or an explicit project description, not a degree,
+            # a proposed question or a third party's project.
+            if re.search(r"\b(?:meu projeto|meu projecto|my (?:\w+ ){0,4}project|tenho|i have|"
+                         r"estou a (?:desenvolver|trabalhar)|i(?: am|'m) (?:developing|working))\b", clause) or re.match(
+                r"^[\s*-]*(?:(?:o|the) )?(?:projeto|projecto|project)\b", clause
+            ):
+                known.update(_project_labels(clause))
+    kept = []
+    changed = False
+    for sentence in sentences:
+        text = _normal(sentence.strip())
+        labels = _project_labels(text)
+        discovery = re.match(
+            r"^(?:do you have |are you working on (?:any |an? )|tens |estas a trabalhar num |"
+            r"would you |gostavas |if |se |perhaps |talvez )", text)
+        if sentence.endswith("?") and labels and not discovery and not labels.issubset(known):
+            changed = True
+            continue
+        kept.append(sentence.strip())
+    return (" ".join(kept) or ("I see." if language == "en-GB" else "Percebo.")) if changed else reply
+
+
 def _event_kind(text: str) -> str:
     if "?" in text or not _SELF_EVENT.search(text):
         return ""

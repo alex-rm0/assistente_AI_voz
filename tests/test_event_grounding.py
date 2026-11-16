@@ -5,7 +5,7 @@ import pytest
 from assistant.response_composer import ComposerRequest, ResponseComposer
 
 
-def compose(message, reply, *, history=(), language="en-GB", intent="conversation", discipline=""):
+def compose(message, reply, *, history=(), language="en-GB", intent="conversation", discipline="", facts=None, context=""):
     calls = []
 
     def chat(message, **kwargs):
@@ -13,11 +13,129 @@ def compose(message, reply, *, history=(), language="en-GB", intent="conversatio
         return reply
 
     request = ComposerRequest(intent=intent, user_message=message, history=list(history),
-                              response_language=language, facts=["Alexandre plays volleyball and works from home."],
+                              response_language=language, context=context,
+                              facts=["Alexandre plays volleyball and works from home."] if facts is None else facts,
                               question_discipline_instruction=discipline)
     result = ResponseComposer(SimpleNamespace(chat=chat)).compose(request)
     assert len(calls) == 1
     return result, calls[0]
+
+
+@pytest.mark.parametrize("language,reply,expected", [
+    ("pt-PT", "Tranquilo \u00e9 bom. Continuas a trabalhar no projeto de arquitetura?", "Tranquilo \u00e9 bom."),
+    ("en-GB", "A quiet day is welcome. Are you still working on the architecture project?", "A quiet day is welcome."),
+    ("pt-PT", "Como vai o teu projeto Atlas?", "Percebo."),
+    ("en-GB", "How is your Atlas project coming along?", "I see."),
+    ("pt-PT", "Avan\u00e7aste no projeto Pauta?", "Percebo."),
+    ("en-GB", "How is project Atlas going?", "I see."),
+])
+def test_project_questions_cannot_invent_a_project_from_studies(language, reply, expected):
+    assert compose("Foi um dia tranquilo.", reply, language=language,
+                   facts=["Estudo arquitetura paisagista."])[0] == expected
+
+
+@pytest.mark.parametrize("reply", [
+    "Tens algum projeto em curso?", "Are you working on any projects?",
+    "Do you have an architecture project?", "Est\u00e1s a trabalhar num projeto de arquitetura?",
+    "Gostavas de come\u00e7ar um projeto de arquitetura?", "Would you like to start a project?",
+    "O que gostas mais no teu curso de arquitetura?",
+])
+def test_open_project_questions_and_confirmed_studies_are_not_blocked(reply):
+    assert compose("Quero conversar.", reply, facts=["Estudo arquitetura."])[0] == reply
+
+
+@pytest.mark.parametrize("source", ["message", "history", "facts", "context"])
+@pytest.mark.parametrize("fact", [
+    "O meu projeto Atlas \u00e9 um portal de eventos.",
+    "Estou a desenvolver o projeto Atlas, uma aplicacao de gestao de regatas.",
+    "I am developing the Atlas project.",
+])
+@pytest.mark.parametrize("language,reply", [
+    ("pt-PT", "Como vai o projeto Atlas?"),
+    ("en-GB", "How is your Atlas project coming along?"),
+])
+def test_project_question_can_use_explicit_project_evidence(source, fact, language, reply):
+    kwargs = {"history": [{"role": "user", "content": fact}]} if source == "history" else {}
+    if source in {"facts", "context"}:
+        kwargs[source] = [fact] if source == "facts" else fact
+    assert compose(fact if source == "message" else "Quero conversar.", reply,
+                   language=language, **kwargs)[0] == reply
+
+
+@pytest.mark.parametrize("evidence", [
+    "Estudo arquitetura.", "Tenho o projeto Pauta.", "Como vai o projeto Atlas?",
+    "N\u00e3o tenho nenhum projeto Atlas.", "Talvez comece o projeto Atlas.",
+    'Li o exemplo "Tenho o projeto Atlas".', "O Jo\u00e3o tem o projeto Atlas.",
+    "I have no project Atlas.", "N\u00e3o \u00e9 o meu projeto Atlas.",
+    "My Atlas project doesn't exist.",
+])
+def test_unrelated_uncertain_quoted_or_third_party_projects_are_not_proof(evidence):
+    assert compose("Quero conversar.", "How is your Atlas project going?",
+                   history=[{"role": "user", "content": evidence}])[0] == "I see."
+
+
+def test_assistant_cannot_launder_an_invented_project_into_evidence():
+    assert compose("Quero conversar.", "Como vai o teu projeto Atlas?", language="pt-PT",
+                   history=[{"role": "assistant", "content": "Tens o projeto Atlas."}])[0] == "Percebo."
+
+
+def test_project_evidence_does_not_establish_another_named_project():
+    assert compose("Quero conversar.", "How is your Atlas project going?",
+                   facts=["My Pauta project is an events portal."])[0] == "I see."
+
+
+@pytest.mark.parametrize("fact", ["My Atlas project is not finished.", "O meu projeto Atlas ainda n\u00e3o acabou."])
+def test_negative_progress_does_not_deny_project_existence(fact):
+    reply = "How is your Atlas project going?"
+    assert compose("Quero conversar.", reply, facts=[fact])[0] == reply
+
+
+def test_supported_project_question_keeps_original_paragraphs():
+    reply = "That sounds good.\n\nHow is your Atlas project going?"
+    assert compose("Quero conversar.", reply, facts=["My Atlas project is an events portal."])[0] == reply
+
+
+def test_document_rewrite_is_not_filtered_as_personal_project_curiosity():
+    reply = "How is your Atlas project going?"
+    assert compose("Reescreve esta pergunta.", reply, intent="document_rewrite")[0] == reply
+
+
+@pytest.mark.parametrize("topic,source,expected", [
+    ("projeto Atlas", "PERSONAL_MODEL", "Como vai o projeto Atlas?"),
+    ("estou a desenvolver o projeto Atlas, uma aplicacao de gestao de regatas", "PERSONAL_MODEL", "Como vai o projeto Atlas?"),
+    ("projeto Pauta", "PERSONAL_MODEL", "Percebo."),
+    ("projeto Atlas", "LLM", "Percebo."),
+])
+def test_project_guard_honours_only_the_confirmed_selected_topic(topic, source, expected):
+    import json
+    instruction = "CONTEXTUAL_CURIOSITY:\nQUESTION_GOAL:" + json.dumps(
+        dict(source=source, source_id="1", topic=topic, gap="perspective"))
+    assert compose("Quero conversar.", "Como vai o projeto Atlas?", language="pt-PT",
+                   discipline=instruction)[0] == expected
+
+
+def test_project_guard_uses_explicit_profile_project_not_only_retrieved_facts(monkeypatch):
+    from assistant.core_profile import CoreProfile
+    profile = CoreProfile("O meu projeto Atlas \u00e9 um portal de eventos.")
+    monkeypatch.setattr("assistant.core_profile.load_core_profile", lambda: profile)
+    monkeypatch.setattr("assistant.response_composer.load_core_profile", lambda: profile)
+    reply = "How is your Atlas project going?"
+    assert compose("Quero conversar.", reply)[0] == reply
+
+
+@pytest.mark.parametrize("reply", [
+    "O que te motiva no desenvolvimento do projeto Atlas?",
+    "What's your current view on the potential impact of the Atlas project on the community?",
+    "What's the current state of your vision for the Atlas project?",
+    "Como v\u00eas o futuro do projeto Atlas?",
+    "How do you see the management of regattas evolving with the Atlas project?",
+])
+def test_live_confirmed_atlas_questions_are_not_removed(reply):
+    import json
+    fact = "estou a desenvolver o projeto Atlas, uma aplicacao de gestao de regatas"
+    instruction = "CONTEXTUAL_CURIOSITY:\nQUESTION_GOAL:" + json.dumps(
+        dict(source="PERSONAL_MODEL", source_id="1", topic=fact, gap="perspective"))
+    assert compose("Quero conversar um pouco.", reply, discipline=instruction)[0] == reply
 
 
 @pytest.mark.parametrize("reply", [
