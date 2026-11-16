@@ -25,6 +25,43 @@ def email_content_fragment(task, message, *, related=False):
         r"operation|limitations|advantages|disadvantages)\b", text))
 
 
+def canonical_email_question(task, response_language="pt-PT"):
+    """Keep canonical email prompts in the configured language before rendering."""
+    english = response_language == "en-GB"
+    missing = task.missing_information
+    if "recipient" in missing:
+        return "Sure. Who's it for?" if english else "Claro. Para quem \u00e9?"
+    if "purpose" in missing:
+        return "What would you like to say or ask in the email?" if english else "O que precisas de pedir ou dizer nesse email?"
+    if "topic" in missing:
+        return "Which topic, more specifically?" if english else "Sobre que assunto, mais especificamente?"
+    if task.parameters.get("generated_draft"):
+        return "Right." if english else "Certo."
+    task.pending_action = "create_draft"
+    return ("I have enough information. Shall I write a first draft?" if english
+            else "J\u00e1 tenho o suficiente. Queres que escreva uma primeira vers\u00e3o?")
+
+
+def canonical_email_turn(task, message, response_language):
+    """Answer known fields and explicit controls without inventing or collecting data."""
+    if task is None or task.task_type != "compose_email":
+        return None
+    text = normalize_for_matching(message).replace("\u2019", "'").strip(" .!?:;")
+    english = response_language == "en-GB"
+    if re.fullmatch(r"(?:ainda )?nao (?:escrev[ae]s?|redijas|redige)(?: o)? (?:rascunho|email|mail)(?: ainda| por agora)?|"
+                    r"(?:don't|do not) write (?:the )?(?:draft|email)(?: yet| for now)?", text):
+        task.pending_action = ""
+        return "I won't write the draft yet." if english else "Ainda n\u00e3o vou escrever o rascunho."
+    if re.fullmatch(r"(?:qual|quem) (?:e|era) o destinatario|who (?:is|was) the recipient|who (?:is|was) (?:it|the email) for", text):
+        recipient = task.entities.get("recipient") or task.entities.get("recipientRole")
+        if recipient:
+            return f"The recipient is {recipient}." if english else f"O destinat\u00e1rio \u00e9 {recipient}."
+        return "The recipient isn't set yet." if english else "O destinat\u00e1rio ainda n\u00e3o est\u00e1 definido."
+    if text in {"continua", "continue", "go on"} and task.pending_action != "create_draft":
+        return canonical_email_question(task, response_language)
+    return None
+
+
 def is_email_resume_request(message):
     text = normalize_for_matching(message)
     return _email_reference(text) and bool(

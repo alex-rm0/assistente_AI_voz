@@ -21,7 +21,7 @@ from assistant.personal_memory_commands import MemoryConsent, guard_memory_claim
 from assistant.action_claims import detect_ungrounded_workspace_operation_claim as _detect_ungrounded_workspace_operation_claim, unsupported_send_claim, send_not_executed_response, unsupported_draft_edit_claim, guard_external_access_claim
 from assistant.artifact_export import export_kind, presentation_to_text
 from assistant.writing_corrections import try_recipient_correction, extract_contextual_writing_recipient as _extract_contextual_writing_recipient
-from assistant.writing_continuity import email_content_fragment, is_email_resume_request, try_written_email_reference, writing_workflow_question as _writing_workflow_question
+from assistant.writing_continuity import canonical_email_question as _compose_email_question, canonical_email_turn, email_content_fragment, is_email_resume_request, try_written_email_reference, writing_workflow_question as _writing_workflow_question
 from assistant.writing_requests import incomplete_writing_request
 from assistant.writing_presentation import clean_new_email_subject, remove_unsolicited_greeting, is_writing_language_feedback as _is_writing_language_feedback
 from assistant.addressable_content import (
@@ -3396,7 +3396,13 @@ class AssistantEngine:
             return None
         ctx_before = self._active_task_context
         had_active_task = ctx_before is not None and ctx_before.status not in ("completed", "cancelled", "paused")
-        response = self._process_task_turn(user_message, normalized)
+        response = canonical_email_turn(ctx_before, user_message, self.response_language) if had_active_task else None
+        if response is not None and self._turn_trace is not None:
+            self._turn_trace.update(active_task_id=ctx_before.id, task_continuation_detected=True,
+                                    active_task_continuation_evidence="canonical_email_control_or_query",
+                                    response_grounded=True, grounding_sources=["TRANSIENT_WORKFLOW"])
+        if response is None:
+            response = self._process_task_turn(user_message, normalized)
         if self._task_execution_requested:
             self._task_execution_requested = False
             ctx = self._active_task_context
@@ -3755,7 +3761,7 @@ class AssistantEngine:
             self._turn_trace["task_missing_fields"] = list(ctx.missing_information)
             self._turn_trace["task_artifact_id"] = ctx.active_artifact_id
         if ctx.task_type == "compose_email":
-            return _compose_email_question(ctx)
+            return _compose_email_question(ctx, self.response_language)
         response = task_dialogue_response(
             self._work_session,
             ctx,
@@ -14630,30 +14636,6 @@ def _missing_compose_email_fields(ctx: "ActiveTaskContext") -> list[str]:
     elif not ctx.parameters.get("topic"):
         missing.append("topic")
     return missing
-
-
-def _compose_email_question(ctx: "ActiveTaskContext") -> str:
-    # Section 7: never ask about a field already known -- each branch here
-    # only fires while that specific field is still in missing_information.
-    missing = ctx.missing_information
-    if "recipient" in missing:
-        return "Claro. Para quem é?"
-    if "purpose" in missing:
-        return "O que precisas de pedir ou dizer nesse email?"
-    if "topic" in missing:
-        return "Sobre que assunto, mais especificamente?"
-    # Section 10 (fault-attribution phase): once a draft already exists, a
-    # data/content turn (e.g. a new key_point) is just acknowledged short --
-    # re-asking "queres que escreva?" after a draft is already in review
-    # would be nonsensical and surprising; regeneration only happens on an
-    # explicit request (see _TASK_CONTROL_EXECUTE_PHRASES's "atualiza o
-    # email"/"reescreve com isso").
-    if ctx.parameters.get("generated_draft"):
-        return "Certo."
-    # Section 8: from here on a bare "podes"/"sim"/"força"/"avança" counts
-    # as confirming THIS specific offer (see _detect_task_control_action).
-    ctx.pending_action = "create_draft"
-    return "Já tenho o suficiente. Queres que escreva uma primeira versão?"
 
 
 def _task_status_label(status: str, response_language: str) -> str:
