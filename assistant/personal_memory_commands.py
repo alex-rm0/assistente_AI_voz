@@ -35,11 +35,12 @@ def durable_statement(message: str) -> bool:
 def guard_memory_claim(reply: str, language: str, *, persisted: bool = False) -> str:
     if persisted:
         return reply
-    text = re.sub(r'"[^"\n]*"|`[^`\n]*`', "", normalized(reply).replace("’", "'"))
+    text = re.sub(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d|`[^`\n]*`', "", normalized(reply).replace("’", "'"))
     # Conditional offers are not receipts or unconditional promises.
     conditional = r"(?:if you (?:like|want)|se quiseres)"
-    claim = r"^(?:noted|duly noted)(?:[.!,:]|$)|\b(?:corrigi para|i(?:'ve| have)? corrected (?:the saved fact|my notes)|guardei|memorizei|fica guardado|vou lembrar-me|vou guardar|i(?:'ve| have) (?:saved|stored)|i(?:'ll| will) remember|i (?:saved|stored) (?:that|this|it))\b"
-    if not re.search(claim, text) or (re.search(conditional, text) and not re.search(r"guardei|memorizei|i(?:'ve| have) (?:saved|stored)", text)):
+    receipt = r"guardei|memorizei|tomei nota|i(?:'ve| have) (?:saved|stored|noted|taken (?:a )?note)"
+    claim = r"^(?:noted|duly noted)(?:[.!,:]|$)|\b(?:corrigi para|i(?:'ve| have)? corrected (?:the saved fact|my notes)|fica guardado|vou lembrar-me|vou guardar|i(?:'ll| will) remember|i (?:saved|stored) (?:that|this|it)|" + receipt + r")\b"
+    if not re.search(claim, text) or (re.search(conditional, text) and not re.search(receipt, text)):
         return reply
     return "I haven't saved that. You can ask me explicitly to remember it." if language == "en-GB" else "Não guardei essa informação. Podes pedir-me explicitamente para a guardar."
 

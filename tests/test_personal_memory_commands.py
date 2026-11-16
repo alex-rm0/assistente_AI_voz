@@ -276,6 +276,34 @@ def test_noted_prefix_is_a_claim_but_quoted_example_is_not(memory_engine):
     assert guard_memory_claim(quoted, "en-GB") == quoted
 
 
+@pytest.mark.parametrize("reply", [
+    "You're acknowledging my observations about your workload. I've taken note of that.",
+    "I have taken note of that.",
+    "I have noted that.",
+    "Tomei nota disso.",
+    "I've taken note of that, if you like.",
+])
+def test_taking_note_is_not_a_receipt_without_a_memory_write(memory_engine, reply):
+    from assistant.personal_memory_commands import guard_memory_claim
+    engine, _ = memory_engine()
+    engine._begin_turn_trace("Sim, tens razao.")
+    assert "haven't saved" in engine._finalize_response("Sim, tens razao.", reply, "AGENT_DIRECT")
+    assert guard_memory_claim(reply, "en-GB", persisted=True) == reply
+    assert engine.personal_model.entries_about() == []
+
+
+@pytest.mark.parametrize("reply", [
+    "I haven't taken note of that.",
+    "I can take notes if you like.",
+    'The example says: "I have taken note of that."',
+    'The example says: \u201cI have taken note of that.\u201d',
+    "You said you had taken notes.",
+])
+def test_note_negations_examples_and_offers_are_not_receipts(reply):
+    from assistant.personal_memory_commands import guard_memory_claim
+    assert guard_memory_claim(reply, "en-GB") == reply
+
+
 def test_ambiguous_forgetting_does_not_guess(memory_engine):
     engine, local = memory_engine()
     engine.respond("Remember that my coach is Miguel")
