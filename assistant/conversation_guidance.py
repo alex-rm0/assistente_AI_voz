@@ -112,13 +112,15 @@ def guard_declined_curiosity(reply, message, history, instruction, language, *, 
         paused = paused or "OPTIONAL_QUESTIONS_PAUSED:" in instruction
     optional = bool(instruction.strip() or is_open_invitation(message) or _personal_share(message)
                     or optional_question_constraint(message, []))
-    if paused and optional and "?" in reply:
+    asks = "?" in reply or re.search(r"\b(?:(?:podes|poderias) (?:dizer|contar|explicar|sugerir)|"
+                                     r"(?:can|could|would) you (?:tell|suggest|explain)|tell me|diz-me|conta-me)\b", normalize(reply))
+    if paused and optional and asks:
         return _acknowledge_without_question(reply, history, language)
     constraint = declined_topic_constraint(message, history)
     if not constraint and "DECLINED_TOPIC:" not in instruction:
         return reply
     optional = is_open_invitation(message) or (re.search(_DECLINE, normalize(message)) and "?" not in message)
-    if optional and "?" in reply:
+    if optional and asks:
         return _acknowledge_without_question(reply, history, language)
     return reply
 

@@ -621,6 +621,13 @@ def test_repeated_pause_fallback_does_not_loop_the_same_sentence(language):
         history.append({"role": "assistant", "content": reply})
 
 
+@pytest.mark.parametrize("raw", ["Podes sugerir uma peca relaxante.", "Tell me about your hobbies.", "Could you suggest a piece of music."])
+def test_question_pause_covers_indirect_requests_without_question_mark(raw):
+    from assistant.conversation_guidance import guard_declined_curiosity
+    result = guard_declined_curiosity(raw, "No more questions for now.", [], "", "en-GB", questions_paused=True)
+    assert result != raw and "?" not in result
+
+
 @pytest.mark.parametrize("language,pause,checkin", [
     ("pt-PT", "Por agora nao quero perguntas.", "Como estas?"),
     ("en-GB", "No more questions for now.", "How are you?"),
