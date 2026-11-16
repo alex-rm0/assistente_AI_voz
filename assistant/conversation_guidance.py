@@ -134,8 +134,10 @@ def _personal_share(message):
     text = normalize(message).strip()
     if "?" in text or re.search(_DECLINE + r"|nao (?:sei|consigo) explicar|(?:can't|cannot) explain|\b(?:ajuda|ajuda-me|help|explica|explain|podes|can you|could you)\b", text):
         return False
+    text = re.sub(r"^(?:(?:sim|yes|pois|bem|well)[,.]\s*)+", "", text)
     return bool(re.match(
-        r"^(?:voltei|regressei|cheguei|estou|sinto-me|acabei de|hoje (?:fui|estive|consegui|trabalhei)"
+        r"^(?:voltei|regressei|cheguei|estou|sinto-me|tenho estado|ando (?:ocupado|ocupada)|"
+        r"ja nao falava contigo|we haven't (?:spoken|talked)|acabei de|hoje (?:fui|estive|consegui|trabalhei)"
         r"|i (?:feel|went|spent|got|finished|worked|am)|i['’]m|i['’]ve (?:just )?(?:got|been|finished))\b", text))
 
 
@@ -351,6 +353,11 @@ def grounded_guidance(message, history, memory, personal_model, *, questions_pau
     reopened = _reopened_subject(message)
     if not is_open_invitation(message) and not share:
         return "", []
+    if share:
+        return ("Respond first to what the user just shared. Prefer one specific, natural question about that same topic "
+                "when it opens a conversation, not a generic offer of help. If several commitments were mentioned, "
+                "pick one rather than reciting the list. A gap in conversation is not evidence that the user was busy. "
+                "Do not assume how it went or introduce an unrelated project, tool, task or hobby."), ["CURRENT_USER_MESSAGE"]
     users = [m["content"] for m in history[-6:] if m.get("role") == "user"] + [message]
     leisure = any(p in normalize(" ".join(users)) for p in ("so conversar", "just chat", "de parte", "nao quero trabalhar", "not now"))
     recent_questions = normalize(" ".join(m.get("content", "") for m in history[-4:]
@@ -386,9 +393,6 @@ def grounded_guidance(message, history, memory, personal_model, *, questions_pau
                     selected_goal = goal
                     break
     if not evidence:
-        if share:
-            return ("Respond first to what the user just shared. You may ask at most one specific question about that same topic. "
-                    "Do not assume how it went or introduce an unrelated project, task or hobby."), ["CURRENT_USER_MESSAGE"]
         return ("No verified personal topic was retrieved for this invitation. Do not invent plans, a free day, hobbies or shared decisions. "
                 "This does not prove that the user has no tasks. Respond to the invitation with one relaxed conversational direction, "
                 "not an intake form or a demand for more context. Simply chatting is fine. Do not claim to know the schedule or add a generic service question."), []

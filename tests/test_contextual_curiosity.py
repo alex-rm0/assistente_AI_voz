@@ -185,6 +185,41 @@ def test_personal_share_allows_one_contextual_question_not_a_form(tmp_path, lang
     assert engine._turn_trace is None or not engine._turn_trace.get("personal_memory_written")
 
 
+@pytest.mark.parametrize("message", [
+    "Ja nao falava contigo ha algum tempo.",
+    "Sim, tenho estado ocupado com trabalhos da faculdade, com o trabalho da minha empresa e alguns projetos pessoais.",
+    "Tenho estado ocupado com trabalhos da faculdade.",
+    "Yes, I've been busy with university work and personal projects.",
+])
+def test_real_session_personal_sharing_reaches_curiosity_payload(tmp_path, message):
+    engine, local = build(tmp_path)
+    engine.respond(message)
+    assert len(local.calls) == 1
+    system = local.calls[0]["messages"][0]["content"]
+    assert "CONTEXTUAL_CURIOSITY" in system
+    assert grounded_guidance(message, [], None, None)[1] == ["CURRENT_USER_MESSAGE"]
+
+
+def test_personal_workload_share_does_not_redirect_to_a_saved_tool_fact():
+    def unexpected_search(*args, **kwargs):
+        pytest.fail("The current personal topic must not become a memory lookup about Codex")
+    model = SimpleNamespace(search_personal_model=unexpected_search)
+    guidance, sources = grounded_guidance("Sim, tenho estado ocupado com trabalhos da faculdade.", [], None, model)
+    assert sources == ["CURRENT_USER_MESSAGE"]
+    assert "same topic" in guidance
+
+
+@pytest.mark.parametrize("message", [
+    "Sim, tenho uma pergunta: podes abrir o email?",
+    "Sim, tenho estado ocupado, mas nao quero falar disso.",
+    "Ja nao falava contigo. Ajuda-me a escrever um mail.",
+    "Tenho de abrir o ficheiro.",
+])
+def test_natural_personal_share_does_not_authorize_interview_over_commands_or_refusals(message):
+    from assistant.conversation_guidance import _personal_share
+    assert not _personal_share(message)
+
+
 def test_permission_reaches_real_composer_payload_without_extra_call(tmp_path):
     engine, local = build(tmp_path)
     engine.respond("Voltei do treino.")
