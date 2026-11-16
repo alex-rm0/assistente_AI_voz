@@ -276,6 +276,8 @@ def guard_selected_question(reply, instruction, language):
     The goal directs generation; its recognition patterns are not a semantic
     whitelist. Uncertain wording is left intact, without another model call.
     """
+    if instruction.startswith("CONTEXTUAL_CURIOSITY:") and not any(c in reply for c in ('"', '\u201c', '\u201d', '`')):
+        reply = re.sub(r",\s*(?:aren['\u2019]t you|isn['\u2019]t it|don['\u2019]t you|right|n[a\u00e3]o [e\u00e9]|certo)\?", ".", reply, flags=re.I)
     goal = selected_question_goal(instruction)
     if goal is None:
         return reply
@@ -356,7 +358,9 @@ def grounded_guidance(message, history, memory, personal_model, *, questions_pau
     if share:
         return ("Respond first to what the user just shared. Prefer one specific, natural question about that same topic "
                 "when it opens a conversation, not a generic offer of help. If several commitments were mentioned, "
-                "pick one rather than reciting the list. A gap in conversation is not evidence that the user was busy. "
+                "pick one rather than reciting the list. Ask about an unknown aspect of one commitment, not a confirmation tag "
+                "that asks the user to agree with your paraphrase. A brief acknowledgement needs no follow-up question. "
+                "A gap in conversation is not evidence that the user was busy or staying in a place from their profile. "
                 "Do not assume how it went or introduce an unrelated project, tool, task or hobby."), ["CURRENT_USER_MESSAGE"]
     users = [m["content"] for m in history[-6:] if m.get("role") == "user"] + [message]
     leisure = any(p in normalize(" ".join(users)) for p in ("so conversar", "just chat", "de parte", "nao quero trabalhar", "not now"))

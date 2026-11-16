@@ -42,6 +42,26 @@ def test_reunion_guard_keeps_user_evidence_neutral_questions_and_quotes(message,
     assert guard_conversational_claims(reply, message, [], "en-GB") == reply
 
 
+@pytest.mark.parametrize("reply,expected", [
+    ("You're juggling quite a few tasks, aren't you?", "You're juggling quite a few tasks."),
+    ("Tens muita coisa para gerir, nao e?", "Tens muita coisa para gerir."),
+    ("Which of those projects is taking most of your attention?", "Which of those projects is taking most of your attention?"),
+    ('You asked: "A busy week, isn\'t it?"', 'You asked: "A busy week, isn\'t it?"'),
+])
+def test_optional_curiosity_does_not_turn_a_paraphrase_into_a_confirmation_question(reply, expected):
+    from assistant.conversation_guidance import guard_selected_question
+    assert guard_selected_question(reply, "CONTEXTUAL_CURIOSITY: Follow the current topic.", "en-GB") == expected
+    assert guard_selected_question(reply, "", "en-GB") == reply
+
+
+def test_sharing_payload_requests_one_concrete_question_not_a_confirmation_tag(tmp_path):
+    engine, local = build(tmp_path)
+    engine.respond("Sim, tenho estado ocupado com trabalhos da faculdade e alguns projetos pessoais.")
+    system = local.calls[0]["messages"][0]["content"]
+    assert "confirmation tag" in system
+    assert len(local.calls) == 1
+
+
 @pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
 @pytest.mark.parametrize("message", ["Estou a beber um cha.", "Por agora nao quero mais perguntas.", "Foi um dia tranquilo."])
 def test_background_profile_is_not_a_menu_of_current_conversation_topics(monkeypatch, language, message):
