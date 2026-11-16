@@ -4,9 +4,22 @@ import json
 from pathlib import Path
 from typing import Any
 
+from assistant.text_matching import normalize_for_matching
+
 
 DEFAULT_DATA_PATH = Path(__file__).resolve().parents[1] / "data"
 DEFAULT_HISTORY_FILE = "history.json"
+
+
+def contests_previous_assistant(message: str) -> bool:
+    text = normalize_for_matching(message).replace("\u2019", "'")
+    return any(phrase in text for phrase in (
+        "nao percebi o que querias dizer", "nao percebi esta tua frase", "leste a minha mensagem",
+        "leste o que escrevi", "li mal", "percebeste mal", "nao consigo ver",
+        "onde e que foste buscar essa informacao", "onde foste buscar essa informacao",
+        "where did you get that information", "where did that information come from", "i can't see it",
+        "esse nao e meu", "essa nao e minha", "that isn't mine", "that's not mine",
+    ))
 
 
 def load_history(data_path: Path | None = None, history_file: str = DEFAULT_HISTORY_FILE) -> list[dict[str, str]]:
@@ -63,6 +76,14 @@ class ConversationMemory:
         self.history_file = history_file
         self.max_messages = max(1, max_messages)
         self.data_path.mkdir(parents=True, exist_ok=True)
+        self._current_conversation: list[dict[str, str]] | None = None
+
+    def begin_current_conversation(self) -> None:
+        """Reset only transient dialogue, not the stored history available to recall."""
+        self._current_conversation = []
+
+    def load_current_conversation(self) -> list[dict[str, str]]:
+        return self.load() if self._current_conversation is None else [dict(m) for m in self._current_conversation]
 
     def load(self) -> list[dict[str, str]]:
         return load_history(self.data_path, self.history_file)[-self.max_messages :]
@@ -75,13 +96,19 @@ class ConversationMemory:
                 {"role": "assistant", "content": assistant_message},
             ]
         )
-        self.save(messages[-self.max_messages :])
+        save_history(messages[-self.max_messages :], self.data_path, self.history_file)
+        if self._current_conversation is not None:
+            self._current_conversation = (self._current_conversation + messages[-2:])[-self.max_messages :]
 
     def save(self, messages: list[dict[str, str]]) -> None:
         save_history(messages[-self.max_messages :], self.data_path, self.history_file)
+        if self._current_conversation is not None:
+            self._current_conversation = [dict(m) for m in messages[-self.max_messages :]]
 
     def clear(self) -> None:
         clear_history(self.data_path, self.history_file)
+        if self._current_conversation is not None:
+            self._current_conversation = []
 
 
 def _history_path(data_path: Path | None, history_file: str) -> Path:

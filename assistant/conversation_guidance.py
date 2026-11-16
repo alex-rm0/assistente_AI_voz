@@ -417,7 +417,7 @@ def question_discipline_guidance(engine, message):
     history = engine._recent_conversation_history(message)
     refusal_history = []
     if engine.presence.can_store_memory():
-        refusal_history = engine.memory.load()[engine._conversation_segment_start:]
+        refusal_history = engine._recent_conversation_history(message, limit=40)
     refusal = declined_topic_constraint(message, refusal_history)
     pause = optional_question_constraint(message, [], paused=engine._work_session.optional_questions_paused)
     session = engine._work_session

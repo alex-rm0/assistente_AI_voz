@@ -63,7 +63,7 @@ from assistant.interaction_interpreter import (
     interpret_shadow,
 )
 from assistant.long_term_memory import LongTermMemory, MemoryCategory
-from assistant.memory import ConversationMemory
+from assistant.memory import ConversationMemory, contests_previous_assistant as _contests_previous_assistant
 from assistant.model_provider import ProviderConfigurationError, ProviderTimeoutError
 from assistant.representation import (
     RepresentationConstraint,
@@ -564,6 +564,8 @@ class AssistantEngine:
         # allowed to call the LLM for task generation.
         self._task_execution_requested = False
         self._conversation_segment_start = 0
+        if callable(getattr(self.memory, "begin_current_conversation", None)):
+            self.memory.begin_current_conversation()
         # Phase 8.0/8.0.1 (section 9/12/14): sparse address-recency tracking
         # for PresenceDecision only. Starts at 0 -- i.e. a brand new session
         # behaves as if Echo "just addressed" the user, so the very first
@@ -839,7 +841,8 @@ class AssistantEngine:
                 # Processing") stays in _recent_conversation_history's
                 # window and the LLM volunteers it back on an unrelated
                 # new turn.
-                self._conversation_segment_start = len(self.memory.load())
+                getattr(self.memory, "begin_current_conversation", lambda: None)()
+                self._conversation_segment_start = 0
                 self._work_session.optional_questions_paused = False
             if self.presence.state == PresenceState.ACTIVE_CONVERSATION:
                 self.session_manager.start_session()
@@ -1668,7 +1671,7 @@ class AssistantEngine:
             if conversation_memory_response is not None:
                 return self._complete_turn(user_message, conversation_memory_response, "MEMORY_COMMAND", selected_path="CONVERSATION_MEMORY")
 
-        history = self.memory.load() if self.presence.can_store_memory() else []
+        history = self._recent_conversation_history(user_message)
         recurring_context = self._context_for_agent(user_message)
         delegation_response = self._try_delegation(user_message, recurring_context)
         if delegation_response is not None:
@@ -1830,6 +1833,7 @@ class AssistantEngine:
         self._queue_ui_event("conversation_cleared", {})
 
     def _reset_transient_context(self) -> None:
+        getattr(self.memory, "begin_current_conversation", lambda: None)()
         self._work_session.memory_consent = MemoryConsent()
         self._work_session.optional_questions_paused = False
         self._active_operation_type = ""
@@ -2197,7 +2201,7 @@ class AssistantEngine:
         if not _is_topic_shift_request(user_message):
             return None
         self._reset_transient_context()
-        self._conversation_segment_start = len(self.memory.load())
+        self._conversation_segment_start = 0
         _debug_print("ECHO_DEBUG_UI", "topic_shift_detected=True")
         self._queue_ui_event("topic_changed", {})
         return localize("conversation.new_topic", self.response_language)
@@ -7908,24 +7912,26 @@ class AssistantEngine:
         clients = [self.llm] if critic_llm is self.llm else [self.llm, critic_llm]
         return sum(_single_client_chat_count(client) for client in clients)
 
-    def _recent_conversation_history(self, current_message: str = "", limit: int = 8) -> list[dict[str, str]]:
+    def _recent_conversation_history(self, current_message: str = "", limit: int = 8, *, include_saved: bool = False) -> list[dict[str, str]]:
         if not self.presence.can_store_memory():
             return []
         current = str(current_message or "").strip()
-        history = list(self.memory.load())
-        if self._conversation_segment_start > 0:
+        history = list(self.memory.load() if include_saved else getattr(self.memory, "load_current_conversation", self.memory.load)())
+        history_offset = max(0, len(self.memory.load()) - len(history))
+        if not include_saved and self._conversation_segment_start > 0:
+            history_offset += min(len(history), self._conversation_segment_start)
             history = history[self._conversation_segment_start :]
         while history and history[-1].get("role") == "user" and history[-1].get("content", "").strip() == current:
             history.pop()
         clean: list[dict[str, str]] = []
         recent = history[-limit:]
-        recent_start = max(0, len(history) - len(recent))
+        recent_start = history_offset + max(0, len(history) - len(recent))
         used_turn_ids: list[int] = []
         for index, message in enumerate(recent):
             role = message.get("role")
             content = message.get("content")
-            if role == "assistant" and index + 1 < len(recent):
-                next_message = recent[index + 1]
+            if role == "assistant":
+                next_message = recent[index + 1] if index + 1 < len(recent) else {"role": "user", "content": current}
                 if next_message.get("role") == "user" and _contests_previous_assistant(
                     str(next_message.get("content") or "")
                 ):
@@ -8375,7 +8381,7 @@ class AssistantEngine:
         )
 
         requested_attributes = extract_requested_attributes(normalized)
-        history = self._recent_conversation_history(user_message)
+        history = self._recent_conversation_history(user_message, include_saved=True)
         history_text = _normalize_text(" ".join(item.get("content", "") for item in history))
         # A bare attribute question ("Qual era a disciplina?") shares no words
         # with the stored fact, so fall back to "the one thing we track"
@@ -8438,7 +8444,7 @@ class AssistantEngine:
         project = explicit_project or "projeto"
         project_norm = _normalize_text(project)
         project_terms = _project_recall_terms(project, user_message) or [project_norm]
-        history = self._recent_conversation_history(user_message, limit=40)
+        history = self._recent_conversation_history(user_message, limit=40, include_saved=True)
         history_matches = [
             index
             for index, item in enumerate(history)
@@ -12252,23 +12258,6 @@ def _looks_like_travel_destination_followup(text: str, previous_user_message: st
     if not any(word in previous for word in ("ferias", "férias", "viagem")):
         return False
     return any(place in text for place in ("norte de portugal", "sul de portugal", "alentejo", "algarve", "porto", "geres"))
-
-
-def _contests_previous_assistant(message: str) -> bool:
-    text = _normalize_text(message)
-    return any(
-        phrase in text
-        for phrase in (
-            "nao percebi o que querias dizer",
-            "não percebi o que querias dizer",
-            "nao percebi esta tua frase",
-            "não percebi esta tua frase",
-            "leste a minha mensagem",
-            "leste o que escrevi",
-            "li mal",
-            "percebeste mal",
-        )
-    )
 
 
 def _shorten_for_conversation(text: str, limit: int) -> str:
