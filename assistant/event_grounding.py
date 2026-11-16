@@ -155,7 +155,9 @@ def guard_project_question(reply: str, evidence: list[str], language: str) -> st
         discovery = re.match(
             r"^(?:do you have |are you working on (?:any |an? )|tens |estas a trabalhar num |"
             r"would you |gostavas |if |se |perhaps |talvez )", text)
-        if sentence.endswith("?") and labels and not discovery and not labels.issubset(known):
+        generic = (re.search(r"\b(?:um|uma|num|numa) (?:projeto|projecto)\b", text)
+                   and not re.search(r"\b(?:continuas|avancaste|teu|tua|your|still)\b", text))
+        if sentence.endswith("?") and labels and not discovery and not generic and not labels.issubset(known):
             changed = True
             continue
         kept.append(sentence.strip())
@@ -195,6 +197,17 @@ class CurrentEvent:
                 "uma pergunta neutra só é permitida se respeitar a disciplina de perguntas.")
 
     def guard(self, reply: str, language: str) -> str:
+        sentences = re.findall(r"[^.!?]+[.!?]?", reply)
+        if len(sentences) > 1:
+            prefix = []
+            for sentence in sentences:
+                if self.guard(sentence, language) != sentence:
+                    safe = " ".join(prefix)
+                    wrong_language = (language == "en-GB" and re.search(r"\b(?:que bom|percebo|bem-vindo)\b", _normal(safe))) or (
+                        language != "en-GB" and re.search(r"\b(?:welcome back|glad it|i see)\b", _normal(safe)))
+                    return safe if safe and not wrong_language else ("I see." if language == "en-GB" else "Percebo.")
+                prefix.append(sentence.strip())
+            return reply
         # Questions, quoted examples and negations must not licence positive facts.
         evidence = " ".join(
             clause for statement in self.statements

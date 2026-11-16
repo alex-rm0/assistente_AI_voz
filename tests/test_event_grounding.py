@@ -149,7 +149,26 @@ def test_live_confirmed_atlas_questions_are_not_removed(reply):
 def test_real_training_assumptions_are_not_licensed_by_profile(reply):
     result, _ = compose("Correu bem, mas fiquei cansado.", reply,
                         history=[{"role": "user", "content": "Voltei do treino."}])
-    assert result == "I see."
+    assert result == ("Glad it went well." if reply.startswith("Glad it went well.") else "I see.")
+
+
+def test_grounded_event_acknowledgement_is_not_lost_with_a_later_invention():
+    assert compose("Voltei do treino.", "Welcome back. How was your volleyball training?")[0] == "Welcome back."
+    assert compose("Voltei do treino.", "Your volleyball training was intense. You deserve a rest.")[0] == "I see."
+
+
+@pytest.mark.parametrize("reply", [
+    "Queres que te explique como funciona a arquitetura em um projeto de software?",
+    "Como se organiza um projeto de software?",
+    "Would you like an explanation of software architecture in a project?",
+])
+def test_generic_projects_do_not_need_a_personal_project_record(reply):
+    assert compose("Ainda so desenhei a arquitetura do Atlas.", reply)[0] == reply
+
+
+def test_indefinite_word_does_not_excuse_a_personal_project_presupposition():
+    reply = "Continuas a trabalhar num projeto de arquitetura?"
+    assert compose("Foi um dia tranquilo.", reply)[0] == "I see."
 
 
 @pytest.mark.parametrize("message,reply", [
@@ -268,7 +287,8 @@ def test_no_event_does_not_change_contextual_curiosity_goal():
 @pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
 def test_daily_report_does_not_turn_profile_habits_into_events(message, reply, language):
     result, (_, kwargs) = compose(message, reply, language=language)
-    assert result == ("Percebo." if language == "pt-PT" else "I see.")
+    expected = "Que bom." if reply.startswith("Que bom.") and language == "pt-PT" else ("Percebo." if language == "pt-PT" else "I see.")
+    assert result == expected
     assert "CURRENT_EVENT" in kwargs["system_prompt"]
 
 
