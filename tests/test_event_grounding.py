@@ -48,6 +48,7 @@ def test_concrete_event_attributes_need_event_evidence(message, reply):
 @pytest.mark.parametrize("message,reply", [
     ("Voltei do treino de voleibol, foi intenso.", "Volleyball sounds intense today."),
     ("Hoje trabalhei em casa.", "You worked from home today."),
+    ("Hoje toquei violoncelo.", "Your cello practice session was today."),
     ("Acabei a reunião com o professor.", "Your meeting with the professor is over."),
     ("Hoje terminei o projeto.", "You finished the project."),
     ("Voltei do treino.", "Foi um treino intenso?"),
@@ -133,6 +134,85 @@ def test_no_event_does_not_change_contextual_curiosity_goal():
     assert instruction in kwargs["system_prompt"]
     assert "selected unknown aspect" in payload
     assert "CURRENT_EVENT" not in kwargs["system_prompt"]
+
+
+@pytest.mark.parametrize("message,reply", [
+    ("Foi um dia tranquilo.", "Boa escolha de dia para um voleibol tranquilo, ent\u00e3o?"),
+    ("Foi um dia tranquilo.", "Jogaste voleibol hoje."),
+    ("It was a quiet day.", "You played volleyball today."),
+    ("My day was quiet.", "How was your volleyball training today?"),
+    ("O meu dia foi calmo.", "Como correu o teu treino de voleibol?"),
+    ("It was a quiet day.", "Working from home made today peaceful."),
+    ("Foi um dia tranquilo.", "Trabalhaste em casa hoje."),
+    ("Foi um dia tranquilo.", "Que bom. A tua sess\u00e3o de pr\u00e1tica de violoncelo foi tranquila tamb\u00e9m?"),
+    ("It was a quiet day.", "How was your cello practice session?"),
+])
+@pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
+def test_daily_report_does_not_turn_profile_habits_into_events(message, reply, language):
+    result, (_, kwargs) = compose(message, reply, language=language)
+    assert result == ("Percebo." if language == "pt-PT" else "I see.")
+    assert "CURRENT_EVENT" in kwargs["system_prompt"]
+
+
+@pytest.mark.parametrize("reply", [
+    "Did you play volleyball today?", "Jogaste voleibol hoje?",
+    "You play volleyball regularly.", "Costumas jogar voleibol.",
+    "What do you enjoy about volleyball?", "O que gostas no voleibol?",
+    "Would you like to play volleyball tomorrow?",
+    "Did your volleyball training happen today?",
+    "Did you have a cello practice session today?",
+    "Tiveste uma sess\u00e3o de violoncelo hoje?",
+    "What do you enjoy about cello practice?",
+    "Maybe you played volleyball today.",
+    "If you played volleyball today, a rest might help.",
+    "You didn't play volleyball today.",
+])
+def test_daily_grounding_preserves_habits_neutral_questions_and_conditionals(reply):
+    assert compose("Foi um dia tranquilo.", reply)[0] == reply
+
+
+@pytest.mark.parametrize("previous", [
+    "Jogo voleibol todas as semanas.", "I play volleyball every Tuesday.",
+    "Ontem joguei voleibol.", "I played volleyball yesterday.",
+    "Hoje joguei voleibol?", "Hoje n\u00e3o joguei voleibol.",
+    "O Jo\u00e3o jogou voleibol hoje.",
+    "Today I was thinking about volleyball.",
+    "Hoje estive a pensar em jogar voleibol.",
+])
+def test_daily_report_needs_own_actual_event_not_habit_or_another_day(previous):
+    history = [{"role": "user", "content": previous}]
+    assert compose("Foi um dia tranquilo.", "You played volleyball today.", history=history)[0] == "I see."
+
+
+@pytest.mark.parametrize("previous", [
+    'I read this example: "I played volleyball today."',
+    'Hoje disse "hoje joguei voleibol" como exemplo.',
+    "If I had time, I played volleyball today.",
+])
+def test_daily_grounding_does_not_treat_quotes_or_conditions_as_reports(previous):
+    assert compose("Foi um dia tranquilo.", "You played volleyball today.",
+                   history=[{"role": "user", "content": previous}])[0] == "I see."
+
+
+def test_daily_grounding_accepts_explicit_event_in_current_message():
+    reply = "You played volleyball today."
+    assert compose("Foi um dia tranquilo, hoje joguei voleibol.", reply)[0] == reply
+
+
+@pytest.mark.parametrize("previous,reply", [
+    ("Hoje joguei voleibol.", "You played volleyball today."),
+    ("I played volleyball today.", "Jogaste voleibol hoje."),
+    ("Hoje trabalhei em casa.", "You worked from home today."),
+    ("Hoje toquei violoncelo.", "Your cello practice session was today."),
+])
+def test_daily_report_retains_explicit_recent_same_day_events(previous, reply):
+    assert compose("Foi um dia tranquilo.", reply,
+                   history=[{"role": "user", "content": previous}])[0] == reply
+
+
+def test_daily_report_does_not_accept_assistant_activity_as_evidence():
+    assert compose("Foi um dia tranquilo.", "You played volleyball today.",
+                   history=[{"role": "assistant", "content": "You played volleyball today."}])[0] == "I see."
 
 
 @pytest.mark.parametrize("language,message,reply", [

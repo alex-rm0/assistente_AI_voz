@@ -47,6 +47,27 @@ _ATTRIBUTES = {
 }
 _OUTCOME = r"\b(?:correu bem|went well)\b"
 _CONVERSATION = {"conversation", "general_conversation", "conversa_normal", "social"}
+_DAY_REPORT = re.compile(r"^(?:foi um dia|o meu dia|it was a (?:\w+ )?day|my day)\b")
+_DAY_SELF_ACTION = re.compile(
+    r"^(?:hoje |today )?(?:eu )?(?:joguei|treinei|trabalhei|toquei|"
+    r"i (?:played|trained|worked))\b")
+_DAY_ASSERTION = re.compile(
+    r"\b(?:you (?:played|trained|worked|went|were)|jogaste|treinaste|trabalhaste|"
+    r"foste|estiveste|your .*(?:training|session)|teu treino|"
+    r"day for|dia para|working from home made)\b")
+_DAY_SESSION = re.compile(r"\b(?:your (?:\w+ ){0,5}(?:session|training)|tua sessao|teu treino)\b")
+
+
+def _day_evidence(statement: str) -> str:
+    text = _normal(_relation_text(statement))
+    if "?" in statement or re.search(r"\b(?:if|se|maybe|talvez)\b", text):
+        return ""
+    return " ".join(
+        clause.strip() for clause in re.split(r"[.!?;,]", text)
+        if _DAY_SELF_ACTION.search(clause.strip())
+        and not _NEGATIVE.search(clause)
+        and not re.search(r"\b(?:ontem|yesterday|if|se|maybe|talvez)\b", clause)
+    )
 
 _GRANDPARENT = r"\b(?:av[o\u00f3\u00f4]|grandmother|grandfather|grandma|grandpa)\b"
 _UNCERTAIN_RELATION = re.compile(r"\b(?:talvez|perhaps|maybe|if|se|might|could|would|may)\b")
@@ -135,12 +156,25 @@ class CurrentEvent:
             for clause in re.split(r"[.!?;,]", _normal(statement))
             if not _NEGATIVE.search(clause)
         )
-        attributes = [*_ATTRIBUTES[self.kind], _OUTCOME]
+        if self.kind == "day":
+            evidence = " ".join(_day_evidence(statement) for statement in self.statements)
+            attributes = [*_ATTRIBUTES["training"][:4], *_ATTRIBUTES["work"]]
+        else:
+            attributes = [*_ATTRIBUTES[self.kind], _OUTCOME]
         clauses = re.sub(r"\b(?:but|mas)\b", ";", _normal(reply))
         for sentence in re.findall(r"[^.!?;,]+[.!?;,]?", clauses):
             sentence = sentence.strip()
             if _NEGATIVE.search(sentence) or re.match(r"^(?:if |se |perhaps |talvez )", sentence):
                 continue
+            if self.kind == "day":
+                # Habits, invitations and genuine questions are not event assertions.
+                neutral_day_question = sentence.endswith("?") and re.match(
+                    r"^(?:did |was |were |jogaste |treinaste |trabalhaste |tiveste )", sentence)
+                if (not (_DAY_ASSERTION.search(sentence) or _DAY_SESSION.search(sentence)) or neutral_day_question
+                        or sentence.startswith("maybe ")):
+                    continue
+                if _DAY_SESSION.search(sentence) and not evidence:
+                    return "I see." if language == "en-GB" else "Percebo."
             # Only genuine yes/no questions are neutral. 'How was your volleyball
             # training?' and 'I presume ...?' still presuppose an unknown fact.
             neutral = sentence.endswith("?") and re.match(
@@ -158,6 +192,17 @@ def current_event(intent: str, message: str, history: list[dict[str, str]]) -> C
     if intent not in _CONVERSATION:
         return None
     text = _normal(message.strip())
+    if "?" not in text and _DAY_REPORT.search(text):
+        statements = [message]
+        for item in reversed(history[-8:]):
+            if item.get("role") != "user" or item.get("content") == message:
+                continue
+            previous = item.get("content", "")
+            # Only explicit same-day reports can bridge a daily check-in; never habits.
+            if not re.search(r"\b(?:hoje|today)\b", _normal(previous)) or not _day_evidence(previous):
+                break
+            statements.insert(0, previous)
+        return CurrentEvent("day", tuple(statements))
     kind = _event_kind(text)
     if kind:
         return CurrentEvent(kind, (message,))
