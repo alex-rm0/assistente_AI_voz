@@ -14,6 +14,22 @@ from assistant.tools import get_open_windows, open_url
 from assistant.system_health import not_measured_replies
 
 
+@pytest.mark.parametrize("raw,expected", [
+    ("Acabei de verificar que voc\u00ea j\u00e1 me disse isso anteriormente.", "Acabei de verificar que tu j\u00e1 me disseste isso anteriormente."),
+    ("Tu j\u00e1 me disse isso.", "Tu j\u00e1 me disseste isso."),
+    ("Pode conversar \u00e0 vontade.", "Podes conversar \u00e0 vontade."),
+    ("Como v\u00ea o seu projeto Atlas?", "Como v\u00eas o teu projeto Atlas?"),
+    ("A tua av\u00f3 te ensinou a pintar.", "A tua av\u00f3 ensinou-te a pintar."),
+    ('Disseste: "voc\u00ea j\u00e1 me disse". Tu j\u00e1 me disse isso.', 'Disseste: "voc\u00ea j\u00e1 me disse". Tu j\u00e1 me disseste isso.'),
+    ("O Jo\u00e3o disse que a tua av\u00f3 te ensinou.", "O Jo\u00e3o disse que a tua av\u00f3 te ensinou."),
+    ("Ela pode conversar. A tua av\u00f3 n\u00e3o te disse isso.", "Ela pode conversar. A tua av\u00f3 n\u00e3o te disse isso."),
+    ("`voc\u00ea j\u00e1 me disse`", "`voc\u00ea j\u00e1 me disse`"),
+])
+def test_ptpt_address_correction_respects_concordance_ownership_and_quotes(raw, expected):
+    from assistant.conversation import _normalize_pt_pt_vocabulary
+    assert _normalize_pt_pt_vocabulary(raw) == expected
+
+
 @pytest.mark.parametrize("detector,message,response", [
     ("activity", "", "I was just waiting for you to bring up your emails again"),
     ("activity", "", "just the usual system checks"),

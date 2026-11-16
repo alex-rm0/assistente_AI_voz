@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from assistant.agent import Agent, AgentContext, system_state_tool_intent
 from assistant.turn_input import TurnInput, respond_to_turn
+from assistant.ptpt_address import normalize_ptpt_address
 from assistant.personal_memory_commands import MemoryConsent, guard_memory_claim, handle_personal_memory, recall_project_facts
 from assistant.action_claims import detect_ungrounded_workspace_operation_claim as _detect_ungrounded_workspace_operation_claim, unsupported_send_claim, send_not_executed_response, unsupported_draft_edit_claim
 from assistant.artifact_export import export_kind, presentation_to_text
@@ -9532,15 +9533,8 @@ def _deterministic_response_cleanup(response: str, tools_used: tuple[str, ...]) 
 
 
 def _normalize_pt_pt_vocabulary(text: str) -> str:
-    phrase_replacements = {
-        r"voc[eê]\s+pode\s+me\s+explicar\s+isso\??": "Podes explicar-me isso?",
-        r"voc[eê]\s+pode\s+acessar\s+seus\s+arquivos\s+nesta\s+tela": "Podes aceder aos teus ficheiros neste ecrã",
-    }
-    cleaned = text
-    for pattern, replacement in phrase_replacements.items():
-        cleaned = re.sub(pattern, replacement, cleaned, flags=re.IGNORECASE)
+    cleaned = normalize_ptpt_address(text)
     replacements = {
-        r"\bvoc[eê]\b": "tu",
         r"\baplicativos\b": "aplicações",
         r"\barquivos\b": "ficheiros",
         r"\btela\b": "ecrã",
