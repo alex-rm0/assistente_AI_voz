@@ -69,6 +69,41 @@ def test_failed_write_has_no_success_confirmation(memory_engine, monkeypatch):
     assert local.calls == []
 
 
+@pytest.mark.parametrize("language,command", [
+    ("pt-PT", "No projeto Pauta, corrige a responsavel: e Ines, nao Ana."),
+    ("en-GB", "In project Pauta, correct the person responsible: Ines, not Ana."),
+])
+def test_explicit_correction_updates_saved_fact_without_history(memory_engine, language, command):
+    engine, local = memory_engine(language)
+    engine.respond("lembra-te que o projeto Pauta e um portal de eventos. A responsavel e Ana.")
+    original = engine.personal_model.list_entries()[0]
+    reply = engine.respond(command)
+    reopened = PersonalModel(engine.personal_model.data_path)
+    entry, = reopened.list_entries()
+    assert entry.id == original.id and entry.key == original.key
+    assert "Ines" in entry.description and "Ana" not in entry.description
+    assert "portal de eventos" in entry.description
+    assert original.evidence in entry.evidence and command in entry.evidence
+    assert "Ines" in reply and local.calls == []
+    assert engine.get_last_turn_telemetry()["selected_path"] == "MEMORY_COMMAND"
+    assert engine.get_last_turn_telemetry()["llm_calls"] == 0
+
+
+def test_ambiguous_correction_and_failed_write_never_confirm(memory_engine, monkeypatch):
+    engine, local = memory_engine()
+    engine.respond("remember that o projeto Pauta e um portal. A responsavel e Ana.")
+    engine.respond("remember that o projeto Atlas e uma app. A responsavel e Ana.")
+    assert "?" in engine.respond("corrige a responsavel: Ines, not Ana.")
+    assert all("Ana" in e.description for e in engine.personal_model.list_entries())
+    def fail(**kwargs):
+        raise OSError("unavailable")
+    monkeypatch.setattr(engine.personal_model, "add_or_update_entry", fail)
+    reply = engine.respond("No projeto Pauta, corrige a responsavel: e Ines, nao Ana.")
+    assert "couldn't" in reply.lower()
+    assert all("Ana" in e.description for e in engine.personal_model.list_entries())
+    assert local.calls == []
+
+
 @pytest.mark.parametrize("language,fact,yes,no", [
     ("en-GB", "My coach is Miguel Alfayate", "yes", "no"),
     ("pt-PT", "O meu treinador é Miguel Alfayate", "sim", "não"),
@@ -165,7 +200,7 @@ def test_deleted_personal_fact_is_not_resent_as_history(memory_engine):
     assert local.calls == []
 
 
-@pytest.mark.parametrize("reply", ["Noted.", "I'll remember that.", "I've saved that in my memory.", "Guardei essa informação.", "Vou lembrar-me disso."])
+@pytest.mark.parametrize("reply", ["Noted.", "I'll remember that.", "I've saved that in my memory.", "Guardei essa informação.", "Vou lembrar-me disso.", "Corrigi para Ines.", "I've corrected the saved fact."])
 def test_unsaved_memory_claim_is_blocked_in_all_llm_paths(memory_engine, reply):
     engine, _ = memory_engine()
     engine._begin_turn_trace("My coach is Miguel")

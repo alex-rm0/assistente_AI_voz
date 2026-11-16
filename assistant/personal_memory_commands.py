@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 from assistant.personal_model import infer_category
 from assistant.core_profile import load_core_profile
 from assistant.project_recall_fidelity import is_project_update
+from assistant.personal_memory_corrections import correct_saved_fact
 
 
 @dataclass
@@ -37,7 +38,7 @@ def guard_memory_claim(reply: str, language: str, *, persisted: bool = False) ->
     text = re.sub(r'"[^"\n]*"|`[^`\n]*`', "", normalized(reply).replace("’", "'"))
     # Conditional offers are not receipts or unconditional promises.
     conditional = r"(?:if you (?:like|want)|se quiseres)"
-    claim = r"^(?:noted|duly noted)(?:[.!,:]|$)|\b(?:guardei|memorizei|fica guardado|vou lembrar-me|vou guardar|i(?:'ve| have) (?:saved|stored)|i(?:'ll| will) remember|i (?:saved|stored) (?:that|this|it))\b"
+    claim = r"^(?:noted|duly noted)(?:[.!,:]|$)|\b(?:corrigi para|i(?:'ve| have)? corrected (?:the saved fact|my notes)|guardei|memorizei|fica guardado|vou lembrar-me|vou guardar|i(?:'ve| have) (?:saved|stored)|i(?:'ll| will) remember|i (?:saved|stored) (?:that|this|it))\b"
     if not re.search(claim, text) or (re.search(conditional, text) and not re.search(r"guardei|memorizei|i(?:'ve| have) (?:saved|stored)", text)):
         return reply
     return "I haven't saved that. You can ask me explicitly to remember it." if language == "en-GB" else "Não guardei essa informação. Podes pedir-me explicitamente para a guardar."
@@ -265,6 +266,9 @@ def handle_personal_memory(engine, message: str) -> str | None:
     command = inventory_or_forget(engine, message, state)
     if command is not None:
         return command
+    correction = correct_saved_fact(engine, message, state)
+    if correction is not None:
+        return correction
     english = engine.response_language == "en-GB"
     answer = normalized(message.strip()).strip(" .!?")
     confirmed = False
