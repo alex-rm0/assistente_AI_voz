@@ -299,6 +299,19 @@ def test_reopened_topic_does_not_override_question_pause_or_retrieve_unknown_top
     assert "QUESTION_GOAL:" not in instruction and sources == []
 
 
+@pytest.mark.parametrize("suffix", [
+    '(Foi escolhido "pintar aguarelas" como assunto; o aspeto desconhecido e "appeal")',
+    '(Selected topic: painting; selected gap: appeal)',
+])
+def test_selected_goal_metadata_is_not_visible(suffix):
+    import json
+    from assistant.conversation_guidance import guard_selected_question
+    instruction = "CONTEXTUAL_CURIOSITY:\nQUESTION_GOAL:" + json.dumps(
+        dict(source="PERSONAL_MODEL", source_id="1", topic="painting", gap="appeal"))
+    question = "What draws you to painting?"
+    assert guard_selected_question(question + "\n\n" + suffix, instruction, "en-GB") == question
+
+
 def test_decline_does_not_block_an_explicit_new_subject_or_required_question():
     from assistant.response_composer import ComposerRequest, ResponseComposer
     reply = "When is the exam?"

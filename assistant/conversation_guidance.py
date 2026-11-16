@@ -229,8 +229,11 @@ def guard_selected_question(reply, instruction, language):
     whitelist. Uncertain wording is left intact, without another model call.
     """
     goal = selected_question_goal(instruction)
-    if goal is None or "?" not in reply:
+    if goal is None:
         return reply
+    reply = re.sub(r"\s*\((?:Foi escolhido|Selected topic:)[\s\S]*\)\s*$", "", reply, flags=re.I).strip()
+    if "?" not in reply:
+        return reply or ("Of course." if language == "en-GB" else "Claro.")
     sentences = re.findall(r"[^.!?]+[.!?]?", reply)
     questions = [part for part in sentences if part.endswith("?")]
     if len(questions) == 1:
