@@ -1098,12 +1098,16 @@ def _stop_and_drain(controller, timeout_ms: int = 3000) -> None:
     test. Without it, a still-active listening/rearm/speaking cycle leaves
     a live QThread behind that nothing will ever pump again once the test
     function returns -- pytest's own process/session teardown then hangs
-    waiting for that thread to finish, which it never will."""
+    waiting for that thread to finish, which it never will. Stop both modes
+    before pumping: stopVoiceConversation() alone is a no-op in STANDBY,
+    and a gap between workers is not proof that rearm has been cancelled."""
+    controller.stopVoiceStandby()
     controller.stopVoiceConversation()
-    _run_until(
-        lambda: controller._voice_worker is None and controller._tts_worker is None and controller._worker is None,
+    assert _run_until(
+        lambda: (controller._voice_worker is None and controller._tts_worker is None and controller._worker is None
+                 and controller._wake_prewarm_thread is None and controller._tts_prewarm_thread is None),
         timeout_ms=timeout_ms,
-    )
+    ), "Qt workers did not drain before releasing the test controller"
 
 
 def _qt_app():
@@ -1113,6 +1117,47 @@ def _qt_app():
     if app is None:
         app = QCoreApplication([])
     return app
+
+
+def test_stop_and_drain_stops_standby_before_a_pending_wake_finishes() -> None:
+    from prototype_web_ui.controller import EchoUIController
+
+    class PendingWake:
+        calls = 0
+
+        def record_and_transcribe_wake(self, stop_event, status_callback=None):
+            self.calls += 1
+            stop_event.wait(5)
+            return "Echo"
+
+    _qt_app()
+    transcriber = PendingWake()
+    controller = EchoUIController(lambda _: "", voice_available=True, voice_transcriber=transcriber,
+                                  voice_missing_dependencies=[], thinking_min_ms=0)
+    try:
+        controller.startVoiceStandby()
+        assert _run_until(lambda: transcriber.calls == 1)
+        session_id = controller._voice_session_id
+        _stop_and_drain(controller)
+        assert controller.voiceMode() == "off"
+        assert controller._voice_worker is None and controller._voice_thread is None
+        controller._rearm_voice_listening(session_id)
+        assert transcriber.calls == 1  # A stale rearm/wake cannot reopen listening.
+    finally:
+        controller.shutdown()
+
+
+def test_stop_and_drain_does_not_silently_accept_a_cleanup_timeout(monkeypatch) -> None:
+    from types import SimpleNamespace
+    import sys
+    import pytest
+
+    controller = SimpleNamespace(stopVoiceConversation=lambda: None, stopVoiceStandby=lambda: None,
+                                 _voice_worker=object(), _tts_worker=None, _worker=None,
+                                 _wake_prewarm_thread=None, _tts_prewarm_thread=None)
+    monkeypatch.setattr(sys.modules[__name__], "_run_until", lambda *a, **kw: False)
+    with pytest.raises(AssertionError):
+        _stop_and_drain(controller, timeout_ms=1)
 
 
 def test_voice_status_uses_current_response_language_without_changing_state() -> None:

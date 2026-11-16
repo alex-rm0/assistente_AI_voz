@@ -269,9 +269,33 @@ foram corrigidos**. Cada entrada tem o sintoma, a evidência e o estado.
     significativa**: p = 1,0 com 1/40 contra 0/40, e p = 0,50 com 2/64
     contra 0/64. A falha que resta tem a mesma assinatura e pode ser
     instabilidade que já existia, mas as amostras não o provam.
-- **Estado:** aberto (monitorizar). Volta a correr
-  `.venv\Scripts\python.exe scripts\flaky_check.py --runs 40` depois de
-  qualquer mudança em threads ou no ciclo de vida do controller.
+- **Diagnóstico residual confirmado (2026-11-16):** antes da correção,
+  1/40 corridas canónicas abortou. Debug nativo do interpretador real (o
+  executável da `.venv` é um lançador) capturou subcódigo 7, na thread
+  principal: `QMessageLogger::fatal` → `QThread::~QThread` →
+  `QObjectPrivate::deleteChildren` e libertação de wrappers. O log Qt
+  identificou uma thread do controller de
+  `test_wake_fast_path_prewarm_triggered_asynchronously_on_standby_entry`,
+  destruída durante um teste posterior.
+  - A corrida entre prewarm e wake permitia que esse teste chegasse a
+    `_stop_and_drain()` ainda em STANDBY. O helper só chamava
+    `stopVoiceConversation()` (não desliga STANDBY) e ignorava um timeout.
+    Um intervalo sem worker podia parecer limpeza concluída, deixando
+    rearm/escuta ativo depois de o teste libertar o controller.
+  - **Correção no harness, não no runtime:** desligar ambos os modos antes
+    de processar eventos, exigir a drenagem de workers e prewarms e falhar
+    explicitamente se houver timeout. Duas regressões falharam antes:
+    STANDBY pendente não era desligado e timeout era aceite silenciosamente.
+    O fecho real já desliga os dois modos em `request_shutdown()`.
+  - **Validação:** 0/40 falhas nas corridas canónicas e 0/40 com diagnóstico
+    nativo adicional; 287 testes do protótipo web e suite completa com
+    3386 passed, 1 xfailed. Sem desativar GC, threads ou testes.
+- **Estado:** ocorrência residual identificada corrigida no teardown dos
+  testes. Estes resultados não provam ausência de todos os crashes Qt;
+  uma nova falha com este código exige confirmar a stack, não assumir a
+  mesma causa. Mantém-se o comando
+  `.venv\Scripts\python.exe scripts\flaky_check.py --runs 40` após mudanças
+  em threads ou no ciclo de vida do controller.
 
 ## 13. Estado do engine partilhado com o controller sem lock
 
