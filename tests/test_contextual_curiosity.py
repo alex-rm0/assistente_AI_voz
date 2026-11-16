@@ -564,6 +564,29 @@ def test_paused_question_guard_preserves_good_acknowledgement():
         history=[{"role": "user", "content": "No more questions for now."}], response_language="en-GB")) == reply
 
 
+@pytest.mark.parametrize("language,raw,expected", [
+    ("pt-PT", "Entendo. Queres falar do teu dia?", "Entendo."),
+    ("en-GB", "I'll just listen then. What's been the highlight of your week?", "I'll just listen then."),
+    ("en-GB", "Of course. Your coach is John. What else?", "Of course."),
+])
+def test_question_pause_keeps_only_safe_acknowledgement_prefix(language, raw, expected):
+    from assistant.conversation_guidance import guard_declined_curiosity
+    assert guard_declined_curiosity(raw, "No more questions for now.", [], "", language,
+                                    questions_paused=True) == expected
+
+
+@pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
+def test_repeated_pause_fallback_does_not_loop_the_same_sentence(language):
+    from assistant.conversation_guidance import guard_declined_curiosity
+    history = []
+    for _ in range(5):
+        reply = guard_declined_curiosity("What else?", "Quero conversar.", history, "", language,
+                                         questions_paused=True)
+        assert "?" not in reply
+        assert not history or reply != history[-1]["content"]
+        history.append({"role": "assistant", "content": reply})
+
+
 @pytest.mark.parametrize("language,pause,checkin", [
     ("pt-PT", "Por agora nao quero perguntas.", "Como estas?"),
     ("en-GB", "No more questions for now.", "How are you?"),

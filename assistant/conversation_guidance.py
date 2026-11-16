@@ -86,6 +86,25 @@ def declined_topic_constraint(message, history):
             "subject introduced by the user; otherwise a short acknowledgement without a question is enough.")
 
 
+def _acknowledge_without_question(reply, history, language):
+    # Keep only short conversational acknowledgements, not arbitrary factual
+    # prefixes that may themselves be invented or about the declined subject.
+    allowed = (r"(?:of course|understood|very well|i see|i'll just listen(?: then)?|we can just chat)"
+               if language == "en-GB" else
+               r"(?:claro|entendo|percebo|tudo bem|vou apenas escutar|pode ser, vou apenas escutar|vamos para outro assunto(?: entao)?)")
+    kept = []
+    for part in re.findall(r"[^.!?]+[.!?]?", reply):
+        if part.endswith("?") or not re.fullmatch(allowed + r"[.!]?", normalize(part.strip()).replace("\u2019", "'")):
+            break
+        kept.append(part.strip())
+    if kept:
+        return " ".join(kept)
+    variants = (("Of course. We can just chat.", "I'm here.", "No rush.") if language == "en-GB" else
+                ("Claro. Podemos s\u00f3 conversar.", "Estou aqui.", "Sem pressa."))
+    recent = [item.get("content", "") for item in history if item.get("role") == "assistant"][-2:]
+    return next((text for text in variants if text not in recent), variants[0])
+
+
 def guard_declined_curiosity(reply, message, history, instruction, language, *, questions_paused=None):
     """Fail closed only for optional interviewing, never task-required questions."""
     paused = optional_question_constraint(message, history, paused=questions_paused)
@@ -94,13 +113,13 @@ def guard_declined_curiosity(reply, message, history, instruction, language, *, 
     optional = bool(instruction.strip() or is_open_invitation(message) or _personal_share(message)
                     or optional_question_constraint(message, []))
     if paused and optional and "?" in reply:
-        return "Of course. We can just chat." if language == "en-GB" else "Claro. Podemos s\u00f3 conversar."
+        return _acknowledge_without_question(reply, history, language)
     constraint = declined_topic_constraint(message, history)
     if not constraint and "DECLINED_TOPIC:" not in instruction:
         return reply
     optional = is_open_invitation(message) or (re.search(_DECLINE, normalize(message)) and "?" not in message)
     if optional and "?" in reply:
-        return "Of course. We can just chat." if language == "en-GB" else "Claro. Podemos só conversar."
+        return _acknowledge_without_question(reply, history, language)
     return reply
 
 
