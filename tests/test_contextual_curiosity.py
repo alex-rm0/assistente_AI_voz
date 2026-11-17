@@ -181,6 +181,73 @@ def test_reopening_keeps_coverage_even_when_question_budget_blocks_new_curiosity
 
 
 @pytest.mark.parametrize("language", ["en-GB", "pt-PT"])
+@pytest.mark.parametrize("intent", ["general_conversation", "general_knowledge_query"])
+@pytest.mark.parametrize("budget_available", [False, True])
+def test_covered_aspect_permissions_match_the_existing_guard_budget(tmp_path, language, intent, budget_available):
+    from assistant.conversation_guidance import covered_aspects, guard_declined_curiosity
+    from assistant.response_composer import ComposerRequest, _system_prompt_for
+    engine, _ = covered_interest_engine(tmp_path)
+    engine._set_response_language(language)
+    if budget_available:
+        engine._remember_pair("Outro assunto.", "Understood.")
+    message = "Agora podemos falar de pintura."
+    history = engine._recent_conversation_history(message)
+    instruction = engine._presence_question_discipline_instruction(message, "GENERAL_CONVERSATION")
+    assert covered_aspects(instruction)
+    request = ComposerRequest(intent=intent, user_message=message, history=history,
+                              question_discipline_instruction=instruction, response_language=language)
+    system = _system_prompt_for(request)
+    user = engine.response_composer._user_prompt(request)
+    reply = "I see. What do you like to paint?" if language == "en-GB" else "Percebo. O que gostas de pintar?"
+    guarded = guard_declined_curiosity(reply, message, history, instruction, language)
+    assert ("?" in guarded) == budget_available
+    if budget_available:
+        assert "One genuinely new relevant question is optional" in system
+        assert ("A genuinely new relevant question is optional" in user if language == "en-GB"
+                else "Uma pergunta nova e relevante" in user)
+        assert guarded == reply
+    else:
+        assert "One genuinely new relevant question is optional" not in system
+        assert "A genuinely new relevant question is optional" not in user
+        assert "Uma pergunta nova e relevante" not in user
+        assert ("Respond without an optional follow-up question" in user if language == "en-GB"
+                else "Responde sem pergunta opcional" in user)
+
+
+@pytest.mark.parametrize("language", ["en-GB", "pt-PT"])
+def test_real_composer_payload_does_not_reauthorize_an_exhausted_question_budget(tmp_path, language):
+    engine, local = covered_interest_engine(tmp_path)
+    engine._set_response_language(language)
+    saved = engine.personal_model.list_entries()
+    local.calls.clear()
+    local.replies = ["I see. What do you like to paint?" if language == "en-GB" else "Percebo. O que gostas de pintar?"]
+    reply = engine.respond("Agora podemos falar de pintura.")
+    assert "?" not in reply
+    assert len(local.calls) == 1
+    system = local.calls[0]["messages"][0]["content"]
+    user = local.calls[0]["messages"][-1]["content"]
+    assert "CONVERSATION_TOPIC_COVERED:" in system
+    assert "One genuinely new relevant question is optional" not in system
+    assert "A genuinely new relevant question is optional" not in user
+    assert "Uma pergunta nova e relevante" not in user
+    assert engine.personal_model.list_entries() == saved
+    assert engine.get_last_turn_telemetry()["llm_calls"] == 1
+
+
+@pytest.mark.parametrize("language", ["en-GB", "pt-PT"])
+def test_exhausted_optional_budget_does_not_block_email_required_question(tmp_path, language):
+    engine, local = covered_interest_engine(tmp_path)
+    engine._set_response_language(language)
+    local.calls.clear()
+    reply = engine.respond("Vamos escrever um mail.")
+    assert "?" in reply
+    assert engine._work_session.active_task.task_type == "compose_email"
+    assert engine._work_session.active_task.missing_information == ["recipient"]
+    assert local.calls == []
+    assert engine.get_last_turn_telemetry()["llm_calls"] == 0
+
+
+@pytest.mark.parametrize("language", ["en-GB", "pt-PT"])
 def test_followup_retains_covered_topic_in_general_knowledge_payload_and_output(tmp_path, language):
     engine, local = covered_interest_engine(tmp_path)
     engine._set_response_language(language)

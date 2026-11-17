@@ -392,12 +392,15 @@ def _confirmed(entry):
             and entry.source in {"utilizador", "user", "explicit", "user_explicit", "user_confirmed"})
 
 
-def _covered_topics_instruction(coverage):
+def _covered_topics_instruction(coverage, *, question_budget_available=True):
     # Keep the legacy marker name, but it now describes aspect flags, not a topic ban.
     records = [dict(topic=topic, aspects=sorted(aspects)) for topic, aspects in coverage.items()]
+    permission = ("One genuinely new relevant question is optional, never required; respect refusals and the question budget. "
+                  if question_budget_available else
+                  "Do not add an optional question: the recent-question budget is exhausted. ")
     return ("CONVERSATION_TOPIC_COVERED: Only the listed aspects have already been asked or answered. "
             "The topic is not closed. Do not repeat those aspects or infer their answers. "
-            "One genuinely new relevant question is optional, never required; respect refusals and the question budget. "
+            + permission +
             "Unlisted aspects are not proof that something is unknown. Do not invent circumstances or offer unsolicited help. "
             "React naturally without explaining this tracking. Topic data:\n" + json.dumps(records, ensure_ascii=False))
 
@@ -417,7 +420,7 @@ def _resumed_topic_coverage(message, history, curiosity):
         aspects = record["asked"] | record["answered"]
         if aspects and words & {w[:4] for w in _topic_terms(record["topic"])}:
             covered[record["topic"]] = aspects
-    return _covered_topics_instruction(covered) if covered else ""
+    return _covered_topics_instruction(covered, question_budget_available=_question_budget(history)) if covered else ""
 
 
 def _question_goal(entry, history, personal_model, curiosity=None, message=""):

@@ -7,6 +7,7 @@ from typing import Protocol
 
 from assistant.core_profile import about_alexandre_section, load_core_profile
 from assistant.conversation_guidance import (
+    _question_budget,
     covered_aspects,
     conversation_focus,
     conversation_focus_anchor,
@@ -111,7 +112,9 @@ def _closing_line(request: ComposerRequest, *, english: bool, questions_paused=N
     # applies, that invitation is replaced by a short note in the same
     # position; the language anchor (_with_language_anchor) stays last.
     if "CONVERSATION_TOPIC_COVERED:" in request.question_discipline_instruction:
-        if optional_question_constraint(request.user_message, request.history, paused=questions_paused) or "DECLINED_TOPIC:" in request.question_discipline_instruction:
+        if (not _question_budget(request.history)
+                or optional_question_constraint(request.user_message, request.history, paused=questions_paused)
+                or "DECLINED_TOPIC:" in request.question_discipline_instruction):
             return "(Respond without an optional follow-up question.)" if english else "(Responde sem pergunta opcional.)"
         return ("(Avoid repeating the listed aspects. A genuinely new relevant question is optional, not required.)" if english else
                 "(Evita repetir os aspetos indicados. Uma pergunta nova e relevante \u00e9 opcional, n\u00e3o obrigat\u00f3ria.)")
