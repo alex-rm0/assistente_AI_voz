@@ -204,11 +204,15 @@ def test_covered_interest_does_not_suppress_new_information_or_explicit_help_req
 
 
 def test_partial_coverage_does_not_become_a_blanket_question_veto(tmp_path):
+    from assistant.conversation_guidance import guard_selected_question
     engine, _ = interest_engine(tmp_path)
     engine._remember_pair("Outra coisa.", "What about the project?")
     engine._remember_pair("Nao sei.", "What about the deadline?")
     instruction = engine._presence_question_discipline_instruction("Agora podemos falar de pintura.", "GENERAL_CONVERSATION")
-    assert "CONVERSATION_TOPIC_COVERED:" not in instruction
+    assert "CONVERSATION_TOPIC_COVERED:" in instruction
+    new = "When did you first start painting?"
+    assert guard_selected_question(new, instruction, "en-GB") == new
+    assert guard_selected_question("What draws you to painting?", instruction, "en-GB") != "What draws you to painting?"
 
 
 def test_followup_does_not_use_an_older_topic_when_the_latest_user_changed_subject(tmp_path):
@@ -230,15 +234,133 @@ def test_transient_coverage_does_not_override_task_required_questions(tmp_path):
 
 @pytest.mark.parametrize("reply,expected", [
     ('You mentioned "pintar aguarelas" earlier. Do you have a preference for watercolour techniques?',
-     'You mentioned "pintar aguarelas" earlier.'),
-    ('O "Lume" e fotografia. Queres falar sobre aguarelas?', 'O "Lume" e fotografia.'),
+     'You mentioned "pintar aguarelas" earlier. Do you have a preference for watercolour techniques?'),
+    ('O "Lume" e fotografia. Queres falar sobre aguarelas?', 'O "Lume" e fotografia. Queres falar sobre aguarelas?'),
     ('The example says: "What draws you to painting?"', 'The example says: "What draws you to painting?"'),
     ('O exemplo e: \u201cO que te atrai na pintura?\u201d', 'O exemplo e: \u201cO que te atrai na pintura?\u201d'),
     ('The text contains `What draws you to painting?`.', 'The text contains `What draws you to painting?`.'),
 ])
-def test_covered_topic_guard_masks_quotes_without_exempting_unquoted_questions(reply, expected):
+def test_covered_topic_guard_preserves_new_angles_and_quoted_questions(tmp_path, reply, expected):
     from assistant.conversation_guidance import guard_selected_question
-    assert guard_selected_question(reply, "CONVERSATION_TOPIC_COVERED: painting", "en-GB") == expected
+    engine, _ = covered_interest_engine(tmp_path)
+    instruction = engine._presence_question_discipline_instruction("Agora podemos falar de pintura.", "GENERAL_CONVERSATION")
+    assert guard_selected_question(reply, instruction, "en-GB") == expected
+
+
+@pytest.mark.parametrize("question", [
+    "Do you prefer landscapes or portraits?", "What do you like to paint?",
+    "How do you start a painting?", "O que gostas de pintar?", "Como comecas uma pintura?",
+    "Costumas escolher primeiro o tema ou as cores?",
+])
+def test_completed_appeal_and_origin_do_not_close_other_aspects(tmp_path, question):
+    from assistant.conversation_guidance import guard_selected_question
+    engine, _ = covered_interest_engine(tmp_path)
+    instruction = engine._presence_question_discipline_instruction("Agora podemos falar de pintura.", "GENERAL_CONVERSATION")
+    assert guard_selected_question(question, instruction, "en-GB") == question
+
+
+@pytest.mark.parametrize("question", [
+    "What draws you to painting?", "Why do you enjoy watercolours?",
+    "When did you first start painting?", "Where did you first learn to paint?",
+    "What's piqued your interest in painting now?",
+    "O que te atrai na pintura?", "Quando comecaste a pintar?",
+])
+def test_completed_aspects_still_block_repeated_questions(tmp_path, question):
+    from assistant.conversation_guidance import guard_selected_question
+    engine, _ = covered_interest_engine(tmp_path)
+    instruction = engine._presence_question_discipline_instruction("Agora podemos falar de pintura.", "GENERAL_CONVERSATION")
+    assert "?" not in guard_selected_question(question, instruction, "en-GB")
+
+
+def test_repeated_aspect_is_removed_without_losing_a_new_question_or_a_quote(tmp_path):
+    from assistant.conversation_guidance import guard_selected_question
+    engine, _ = covered_interest_engine(tmp_path)
+    instruction = engine._presence_question_discipline_instruction("Agora podemos falar de pintura.", "GENERAL_CONVERSATION")
+    reply = 'The quote is "What draws you to painting?". When did you first start painting? Do you prefer landscapes or portraits?'
+    assert guard_selected_question(reply, instruction, "en-GB") == 'The quote is "What draws you to painting?". Do you prefer landscapes or portraits?'
+
+
+def test_aspect_coverage_payload_is_specific_and_does_not_force_another_question(tmp_path):
+    import json
+    from assistant.response_composer import ComposerRequest, ResponseComposer
+    engine, _ = covered_interest_engine(tmp_path)
+    instruction = engine._presence_question_discipline_instruction("Agora podemos falar de pintura.", "GENERAL_CONVERSATION")
+    records, _ = json.JSONDecoder().raw_decode(instruction.split("Topic data:\n", 1)[1])
+    assert records[0]["topic"] == "pintar aguarelas"
+    assert set(records[0]["aspects"]) == {"appeal", "origin"}
+    assert "not closed" in instruction
+    prompt = ResponseComposer._user_prompt(ComposerRequest(intent="conversation", user_message="Agora podemos falar de pintura.",
+        response_language="en-GB", question_discipline_instruction=instruction))
+    assert "optional" in prompt.splitlines()[-1]
+
+
+@pytest.mark.parametrize("instruction", ["CONVERSATION_TOPIC_COVERED: painting",
+    "CONVERSATION_TOPIC_COVERED:\nTopic data:\nnot JSON"])
+def test_missing_aspect_metadata_is_not_a_reason_to_delete_every_question(instruction):
+    from assistant.conversation_guidance import guard_selected_question
+    reply = "Do you prefer landscapes or portraits?"
+    assert guard_selected_question(reply, instruction, "en-GB") == reply
+
+
+def test_new_angle_is_delivered_when_optional_curiosity_is_allowed_without_saving_facts(tmp_path):
+    engine, local = covered_interest_engine(tmp_path)
+    engine._remember_pair("Um assunto diferente.", "Understood.")
+    engine._remember_pair("Obrigado.", "Of course.")
+    saved = engine.personal_model.list_entries()
+    new = "Do you prefer landscapes or portraits?"
+    local.replies = [new]
+    assert engine.respond("Agora podemos falar de pintura.") == new
+    assert engine.personal_model.list_entries() == saved
+    assert engine.get_last_turn_telemetry()["llm_calls"] == 1
+
+
+def test_new_angle_does_not_override_the_recent_question_budget(tmp_path):
+    engine, local = covered_interest_engine(tmp_path)
+    local.replies = ["Watercolours can be unpredictable. Do you prefer landscapes or portraits?"]
+    assert engine.respond("Agora podemos falar de pintura.") == "Watercolours can be unpredictable."
+
+
+def test_new_angle_in_general_knowledge_followup_still_respects_session_question_pause(tmp_path):
+    engine, local = covered_interest_engine(tmp_path)
+    engine._remember_pair("Agora podemos falar de pintura.", "Understood.")
+    engine._work_session.optional_questions_paused = True
+    local.replies = ["Do you prefer landscapes or portraits?"]
+    assert "?" not in engine.respond("O que e que gostavas de perceber melhor?")
+
+
+def test_covered_aspect_does_not_block_a_recognisably_different_topic():
+    from assistant.conversation_guidance import guard_selected_question, _covered_topics_instruction
+    instruction = _covered_topics_instruction({"painting": {"origin"}})
+    question = "When did you first start cooking?"
+    assert guard_selected_question(question, instruction, "en-GB") == question
+
+
+def test_project_perspective_coverage_does_not_close_risks_or_implementation_questions():
+    from assistant.conversation_guidance import guard_selected_question, _covered_topics_instruction
+    instruction = _covered_topics_instruction({"project Atlas": {"perspective"}})
+    assert "?" not in guard_selected_question("How are you feeling about Atlas?", instruction, "en-GB")
+    new = "What risks are still unresolved in Atlas?"
+    assert guard_selected_question(new, instruction, "en-GB") == new
+
+
+@pytest.mark.parametrize("question,blocked", [
+    ("Do you like painting?", True), ("Gostas de pintar aguarelas?", True),
+    ("Do you like painting portraits?", False), ("Gostas de pintar paisagens?", False),
+])
+def test_known_liking_is_not_confused_with_a_new_preference_within_the_interest(tmp_path, question, blocked):
+    from assistant.conversation_guidance import guard_selected_question
+    engine, _ = covered_interest_engine(tmp_path)
+    instruction = engine._presence_question_discipline_instruction("Agora podemos falar de pintura.", "GENERAL_CONVERSATION")
+    result = guard_selected_question(question, instruction, "en-GB")
+    assert (result != question) == blocked
+
+
+def test_reopening_does_not_turn_known_liking_into_a_confirmation_tag(tmp_path):
+    from assistant.conversation_guidance import guard_selected_question
+    engine, _ = covered_interest_engine(tmp_path)
+    instruction = engine._presence_question_discipline_instruction("Agora podemos falar de pintura.", "GENERAL_CONVERSATION")
+    raw = "You enjoy watercolour painting, isn't that right, Alexandre?"
+    assert guard_selected_question(raw, instruction, "en-GB") == "You enjoy watercolour painting."
 
 
 @pytest.mark.parametrize("intent", ["general_conversation", "general_knowledge_query"])

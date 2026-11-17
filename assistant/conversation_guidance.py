@@ -8,6 +8,7 @@ import unicodedata
 
 from assistant.system_health import wellbeing_reply
 from assistant.response_language import localize
+from assistant.core_profile import _TOPIC_ALIASES
 
 
 _DECLINE = r"nao quero falar|prefiro nao falar|nao me apetece falar|don't want to talk|do not want to talk|leave .{0,40} aside|not now"
@@ -115,6 +116,11 @@ def guard_declined_curiosity(reply, message, history, instruction, language, *, 
                     or optional_question_constraint(message, []))
     asks = "?" in reply or re.search(r"\b(?:(?:podes|poderias) (?:dizer|contar|explicar|sugerir)|"
                                      r"(?:can|could|would) you (?:tell|suggest|explain)|tell me|diz-me|conta-me)\b", normalize(reply))
+    if covered_aspects(instruction) and not _question_budget(history):
+        masked = re.sub(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d|`[^`]*`', lambda m: " " * len(m[0]), reply)
+        if "?" in masked:
+            kept = " ".join(reply[p.start():p.end()].strip() for p in re.finditer(r"[^.!?]+[.!?]?", masked) if not p[0].endswith("?"))
+            return kept or _acknowledge_without_question(reply, history, language)
     if paused and optional and asks:
         return _acknowledge_without_question(reply, history, language)
     constraint = declined_topic_constraint(message, history)
@@ -193,8 +199,13 @@ def is_open_invitation(message):
 
 
 _GAPS = {
-    "appeal": (r"porque|because|ajuda-me|helps? me|relax|acalma", r"(?:o que|what).*(?:atrai|gostas|gosta|draws|appeals|enjoy|like(?: most| best)? about|best part)"),
-    "origin": (r"comecei|comecou|started|since|desde|em crianca|childhood", r"(?:como|quando|how|when).*(?:comec|nasceu|interesse|start|interest.*beg[ai]n)"),
+    "appeal": (r"porque|because|ajuda-me|helps? me|relax|acalma",
+               r"(?:o que|what).*(?:atrai|draws|appeals|(?:enjoy|like)(?: most| best)? about|best part|gostas? (?:em|n[ao]s?)\b)"
+               r"|(?:porque|por que|why).*(?:gostas?|enjoy|like|love)"),
+    "origin": (r"comecei|comecou|started|since|desde|em crianca|childhood",
+               r"(?:como|quando|onde).*(?:comecaste|aprendeste|(?:teu|esse) interesse)"
+               r"|(?:how|when|where).*(?:did you (?:first )?(?:start|begin|learn|pick up)|your interest.*(?:start|beg[ai]n))"
+               r"|what(?:'s| has)? (?:piqued|sparked) your interest|how long have you|ha quanto tempo (?:pintas|fazes|praticas)"),
     "perspective": (r"sinto|parece-me|i feel", r"(?:como|how).*(?:parec|sent|feel|finding)"),
 }
 
@@ -303,18 +314,58 @@ def question_goal_anchor(instruction, english):
             "inventes circunstâncias, não perguntes se gosta nem mudes para uma pergunta genérica.)")
 
 
+def covered_aspects(instruction):
+    """Read aspect flags, never old answers; unknown wording is not proof of novelty."""
+    if "CONVERSATION_TOPIC_COVERED:" not in instruction or "Topic data:\n" not in instruction:
+        return []
+    try:
+        records, _ = json.JSONDecoder().raw_decode(instruction.split("Topic data:\n", 1)[1].lstrip())
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(records, list) or not 0 < len(records) <= 64:
+        return []
+    return records if all(isinstance(r, dict) and isinstance(r.get("topic"), str) and 0 < len(r["topic"].strip()) <= 300
+                          and isinstance(r.get("aspects"), list) and r["aspects"]
+                          and all(isinstance(a, str) and a in _GAPS for a in r["aspects"]) for r in records) else []
+
+
+def _question_topic_terms(text):
+    groups = (*_TOPIC_ALIASES, {"pintar", "pintura", "paint", "painting", "paintings"})
+    return {next(("alias:" + str(i) for i, group in enumerate(groups) if word in group), word[:4])
+            for word in _topic_terms(text) - {"projeto", "project"}}
+
+
+def _question_topic_matches(question, topic, *, allow_reference):
+    return bool(_question_topic_terms(question) & _question_topic_terms(topic)) or (allow_reference and bool(re.search(r"\b(?:it|that|isso|disso|nisso)\b", normalize(question))))
+
+
 def guard_selected_question(reply, instruction, language):
     """Reject known deviations, not every unrecognised way of asking a question.
 
     The goal directs generation; its recognition patterns are not a semantic
     whitelist. Uncertain wording is left intact, without another model call.
     """
+    if (instruction.startswith("CONTEXTUAL_CURIOSITY:") or covered_aspects(instruction)) and not any(c in reply for c in ('"', '\u201c', '\u201d', '`')):
+        reply = re.sub(r",\s*(?:aren['\u2019]t you|isn['\u2019]t it|isn['\u2019]t that right(?:,\s*[^?]+)?|don['\u2019]t you|right|n[a\u00e3]o [e\u00e9]|certo)\?", ".", reply, flags=re.I)
     if "CONVERSATION_TOPIC_COVERED:" in instruction and "?" in reply:
+        records = covered_aspects(instruction)
+        if not records:
+            return reply
         masked = re.sub(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d|`[^`]*`', lambda m: " " * len(m[0]), reply)
-        kept = " ".join(reply[p.start():p.end()].strip() for p in re.finditer(r"[^.!?]+[.!?]?", masked) if not p[0].endswith("?"))
-        return kept or ("Of course." if language == "en-GB" else "Claro.")
-    if instruction.startswith("CONTEXTUAL_CURIOSITY:") and not any(c in reply for c in ('"', '\u201c', '\u201d', '`')):
-        reply = re.sub(r",\s*(?:aren['\u2019]t you|isn['\u2019]t it|don['\u2019]t you|right|n[a\u00e3]o [e\u00e9]|certo)\?", ".", reply, flags=re.I)
+        kept, blocked = [], False
+        for part in re.finditer(r"[^.!?]+[.!?]?", masked):
+            sentence = reply[part.start():part.end()]
+            liking = re.match(r"^(?:do you (?:like|enjoy)|gostas de) (.+?)\?$", normalize(sentence.strip()))
+            repeated = part[0].endswith("?") and any(
+                _question_topic_matches(sentence, r["topic"], allow_reference=len(records) == 1)
+                and (any(re.search(_GAPS[a][1], normalize(part[0])) for a in r["aspects"])
+                     or ("appeal" in r["aspects"] and liking and _question_topic_terms(liking[1])
+                         and _question_topic_terms(liking[1]) <= _question_topic_terms(r["topic"]))) for r in records)
+            if repeated:
+                blocked = True
+            else:
+                kept.append(sentence.strip())
+        return (" ".join(kept) or ("Of course." if language == "en-GB" else "Claro.")) if blocked else reply
     goal = selected_question_goal(instruction)
     if goal is None:
         return reply
@@ -341,10 +392,14 @@ def _confirmed(entry):
             and entry.source in {"utilizador", "user", "explicit", "user_explicit", "user_confirmed"})
 
 
-def _covered_topics_instruction(topics):
-    return ("CONVERSATION_TOPIC_COVERED: The configured aspects of these topics have already been asked or answered "
-            "in this conversation. This is coverage, not proof of knowing every answer. Do not repeat the questions "
-            "or force a new one. React naturally without explaining this tracking. Topic data:\n" + json.dumps(topics, ensure_ascii=False))
+def _covered_topics_instruction(coverage):
+    # Keep the legacy marker name, but it now describes aspect flags, not a topic ban.
+    records = [dict(topic=topic, aspects=sorted(aspects)) for topic, aspects in coverage.items()]
+    return ("CONVERSATION_TOPIC_COVERED: Only the listed aspects have already been asked or answered. "
+            "The topic is not closed. Do not repeat those aspects or infer their answers. "
+            "One genuinely new relevant question is optional, never required; respect refusals and the question budget. "
+            "Unlisted aspects are not proof that something is unknown. Do not invent circumstances or offer unsolicited help. "
+            "React naturally without explaining this tracking. Topic data:\n" + json.dumps(records, ensure_ascii=False))
 
 
 def _resumed_topic_coverage(message, history, curiosity):
@@ -357,12 +412,11 @@ def _resumed_topic_coverage(message, history, curiosity):
     if not topic:
         return ""
     words = {w[:4] for w in _topic_terms(topic)}
-    covered = []
+    covered = {}
     for record in curiosity.get("topics", {}).values():
         aspects = record["asked"] | record["answered"]
-        complete = {"appeal", "origin"} <= aspects or "perspective" in aspects
-        if complete and words & {w[:4] for w in _topic_terms(record["topic"])}:
-            covered.append(record["topic"])
+        if aspects and words & {w[:4] for w in _topic_terms(record["topic"])}:
+            covered[record["topic"]] = aspects
     return _covered_topics_instruction(covered) if covered else ""
 
 
@@ -446,7 +500,7 @@ def grounded_guidance(message, history, memory, personal_model, *, questions_pau
                                           if m.get("role") == "assistant" and "?" in m.get("content", "")))
     evidence = []
     selected_goal = None
-    covered = []
+    covered = {}
     declined = bool(declined_topic_constraint(message, history))
     if not leisure and not share and not declined and not reopened:
         pending = getattr(memory, "_pending_tasks", None)
@@ -477,7 +531,7 @@ def grounded_guidance(message, history, memory, personal_model, *, questions_pau
                                     if record["declined"] and not reopened:
                                         return "DECLINED_TOPIC: This topic was declined in this conversation. Do not reintroduce it or replace it with another probing question.", []
                                     if record["asked"] or record["answered"]:
-                                        covered.append(record["topic"])
+                                        covered[record["topic"]] = record["asked"] | record["answered"]
                         continue
                     evidence.append({"source": "PERSONAL_MODEL", "id": str(entry.id), "text": entry.description[:300]})
                     selected_goal = goal

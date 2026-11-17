@@ -7,6 +7,7 @@ from typing import Protocol
 
 from assistant.core_profile import about_alexandre_section, load_core_profile
 from assistant.conversation_guidance import (
+    covered_aspects,
     conversation_focus,
     conversation_focus_anchor,
     declined_topic_constraint,
@@ -110,8 +111,10 @@ def _closing_line(request: ComposerRequest, *, english: bool, questions_paused=N
     # applies, that invitation is replaced by a short note in the same
     # position; the language anchor (_with_language_anchor) stays last.
     if "CONVERSATION_TOPIC_COVERED:" in request.question_discipline_instruction:
-        return ("(React without restarting questions about the covered topic.)" if english else
-                "(Reage sem recome\u00e7ar as perguntas sobre o assunto j\u00e1 abordado.)")
+        if optional_question_constraint(request.user_message, request.history, paused=questions_paused) or "DECLINED_TOPIC:" in request.question_discipline_instruction:
+            return "(Respond without an optional follow-up question.)" if english else "(Responde sem pergunta opcional.)"
+        return ("(Avoid repeating the listed aspects. A genuinely new relevant question is optional, not required.)" if english else
+                "(Evita repetir os aspetos indicados. Uma pergunta nova e relevante \u00e9 opcional, n\u00e3o obrigat\u00f3ria.)")
     if (request.intent in {"conversation", "general_conversation", "conversa_normal", "social"}
             and (optional_question_constraint(request.user_message, request.history, paused=questions_paused)
                  or (selected_question_goal(request.question_discipline_instruction)
@@ -248,9 +251,10 @@ class ResponseComposer:
 
         event = current_event(request.intent, request.user_message, request.history)
         conversational = request.intent in {"conversation", "general_conversation", "conversa_normal", "social"}
-        questions_paused = self.optional_question_pause() if conversational and self.optional_question_pause is not None else None
+        covered_continuation = request.intent == "general_knowledge_query" and bool(covered_aspects(request.question_discipline_instruction))
+        questions_paused = self.optional_question_pause() if (conversational or covered_continuation) and self.optional_question_pause is not None else None
         system_prompt = _system_prompt_for(request, questions_paused=questions_paused)
-        if conversational:
+        if conversational or covered_continuation:
             refusal = declined_topic_constraint(request.user_message, request.history)
             if refusal and "DECLINED_TOPIC:" not in system_prompt:
                 system_prompt += "\n\n" + refusal
@@ -307,6 +311,10 @@ class ResponseComposer:
                                              questions_paused=questions_paused)
         elif request.intent == "general_knowledge_query" and "CONVERSATION_TOPIC_COVERED:" in request.question_discipline_instruction:
             reply = guard_selected_question(reply, request.question_discipline_instruction, request.response_language)
+            if covered_continuation:
+                reply = guard_declined_curiosity(reply, request.user_message, request.history,
+                                                 request.question_discipline_instruction, request.response_language,
+                                                 questions_paused=questions_paused)
         return guard_memory_claim(reply, request.response_language) if request.intent in {"conversation", "general_conversation", "social"} else reply
 
     def regenerate(
