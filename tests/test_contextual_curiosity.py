@@ -471,6 +471,59 @@ def test_personal_goal_boundary_reaches_the_real_composer_payload(monkeypatch, l
     assert rule in calls[0]["system_prompt"]
 
 
+@pytest.mark.parametrize("intent", ["general_conversation", "general_knowledge_query"])
+@pytest.mark.parametrize("language,reply", [
+    ("en-GB", "You're interested in learning more about watercolour painting, I suppose?"),
+    ("en-GB", "You want to improve your watercolour technique, don't you?"),
+    ("en-GB", "You'd like to understand watercolour techniques better, right?"),
+    ("pt-PT", "Gostavas de aprender tecnicas de aguarela, certo?"),
+    ("pt-PT", "Queres melhorar a tua tecnica de aguarela, nao e?"),
+])
+def test_question_mark_does_not_make_an_ungrounded_personal_goal_safe(monkeypatch, intent, language, reply):
+    from assistant.response_composer import ComposerRequest, ResponseComposer
+    monkeypatch.setattr("assistant.response_composer.load_core_profile", lambda: None)
+    calls = []
+    def chat(*args, **kwargs):
+        calls.append(kwargs)
+        return reply
+    response = ResponseComposer(SimpleNamespace(chat=chat)).compose(ComposerRequest(
+        intent=intent, user_message="O que e que gostavas de perceber melhor?", response_language=language,
+        context="Personal facts: gosto de pintar aguarelas"))
+    assert response != reply and "?" not in response
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("message,reply", [
+    ("I enjoy watercolours.", "Would you like to learn watercolour techniques?"),
+    ("I enjoy watercolours.", "Do you want to improve your watercolour technique?"),
+    ("I enjoy watercolours.", "Are you interested in learning watercolour techniques?"),
+    ("Gosto de pintar aguarelas.", "Queres aprender tecnicas de aguarela?"),
+    ("Gosto de pintar aguarelas.", "Gostavas de melhorar a tua tecnica de aguarela?"),
+    ("I want to learn watercolour techniques.", "You're interested in learning watercolour techniques, I suppose?"),
+    ("Quero melhorar a minha tecnica de aguarela.", "Queres melhorar a tua tecnica de aguarela, nao e?"),
+    ("Gosto de pintar aguarelas.", 'The example says: "You want to learn watercolour techniques, right?"'),
+    ("Gosto de pintar aguarelas.", "If you want to learn watercolour techniques, we can explore that."),
+])
+def test_goal_confirmation_guard_keeps_neutral_questions_evidence_and_quoted_examples(message, reply):
+    from assistant.conversational_claims import guard_personal_goal_claims
+    assert guard_personal_goal_claims(reply, message, [], "en-GB") == reply
+
+
+@pytest.mark.parametrize("message,reply", [
+    ("Can you help me learn watercolour techniques?", "You'd like to learn watercolour techniques, right?"),
+    ("Podes ajudar-me a melhorar a minha tecnica de aguarela?", "Queres melhorar a tua tecnica de aguarela, nao e?"),
+])
+def test_explicit_help_request_is_evidence_of_a_goal_even_when_written_as_a_question(message, reply):
+    from assistant.conversational_claims import guard_personal_goal_claims
+    assert guard_personal_goal_claims(reply, message, [], "en-GB") == reply
+
+
+def test_a_question_about_having_a_goal_does_not_itself_confirm_that_goal():
+    from assistant.conversational_claims import guard_personal_goal_claims
+    reply = "You want to learn watercolour techniques, right?"
+    assert guard_personal_goal_claims(reply, "Do I want to learn watercolour techniques?", [], "en-GB") != reply
+
+
 @pytest.mark.parametrize("reply", [
     "It seems you've been a bit busy lately.",
     "It's good to hear from you again. Has your time in Aveiro been keeping you busy?",

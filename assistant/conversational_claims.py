@@ -53,6 +53,11 @@ def guard_personal_goal_claims(reply, message, history, language, background=())
     goals = []
     for source in sources:
         if "?" in source:
+            request = re.fullmatch(r"(?:(?:can|could|would) you help me(?: to)?|(?:podes|poderias) ajudar-me a) ([^?]+)\?", _normal(source).strip())
+            if request:
+                # An explicit help request establishes this immediate goal,
+                # not a permanent personal fact or permission to execute tools.
+                goals.extend(_personal_goals("I want to " + request[1], _GOAL_USER))
             continue
         for action, terms in _personal_goals(source, _GOAL_USER, denied=True):
             goals = [(known, subjects) for known, subjects in goals if action != known or not terms & subjects]
@@ -61,7 +66,15 @@ def guard_personal_goal_claims(reply, message, history, language, background=())
     masked = re.sub(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d|`[^`]*`', lambda m: " " * len(m[0]), reply)
     for part in re.finditer(r"[^.!?]+[.!?]?", reply):
         text = masked[part.start():part.end()]
-        claims = list(_personal_goals(text, _GOAL_YOU)) if not part[0].endswith("?") else []
+        if part[0].endswith("?"):
+            text, tag = re.subn(r",\s*(?:i suppose|right|don't you|aren't you|isn't that right|nao e|certo)\s*\?$", "", _normal(text).strip())
+            neutral = re.match(r"^(?:(?:do|would|are|can|could) you\b|perhaps\b|maybe\b|if\b|se\b)", text)
+            # English declarative questions and explicit PT confirmation tags
+            # can assert a goal. Unmarked PT questions remain neutral offers.
+            declarative = re.search(r"\byou(?:'re| are| want to|'d| would)\b", text)
+            claims = list(_personal_goals(text, _GOAL_YOU)) if not neutral and (tag or declarative) else []
+        else:
+            claims = list(_personal_goals(text, _GOAL_YOU))
         if any(not any(action == known and terms & subjects for known, subjects in goals) for action, terms in claims):
             blocked = True
         else:
