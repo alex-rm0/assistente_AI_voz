@@ -309,8 +309,9 @@ def guard_selected_question(reply, instruction, language):
     The goal directs generation; its recognition patterns are not a semantic
     whitelist. Uncertain wording is left intact, without another model call.
     """
-    if "CONVERSATION_TOPIC_COVERED:" in instruction and "?" in reply and not any(c in reply for c in ('"', '\u201c', '\u201d', '`')):
-        kept = " ".join(p.strip() for p in re.findall(r"[^.!?]+[.!?]?", reply) if not p.endswith("?"))
+    if "CONVERSATION_TOPIC_COVERED:" in instruction and "?" in reply:
+        masked = re.sub(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d|`[^`]*`', lambda m: " " * len(m[0]), reply)
+        kept = " ".join(reply[p.start():p.end()].strip() for p in re.finditer(r"[^.!?]+[.!?]?", masked) if not p[0].endswith("?"))
         return kept or ("Of course." if language == "en-GB" else "Claro.")
     if instruction.startswith("CONTEXTUAL_CURIOSITY:") and not any(c in reply for c in ('"', '\u201c', '\u201d', '`')):
         reply = re.sub(r",\s*(?:aren['\u2019]t you|isn['\u2019]t it|don['\u2019]t you|right|n[a\u00e3]o [e\u00e9]|certo)\?", ".", reply, flags=re.I)
@@ -338,6 +339,31 @@ def guard_selected_question(reply, instruction, language):
 def _confirmed(entry):
     return (entry.confidence >= 90 and entry.status in {"ativo", "confirmado"}
             and entry.source in {"utilizador", "user", "explicit", "user_explicit", "user_confirmed"})
+
+
+def _covered_topics_instruction(topics):
+    return ("CONVERSATION_TOPIC_COVERED: The configured aspects of these topics have already been asked or answered "
+            "in this conversation. This is coverage, not proof of knowing every answer. Do not repeat the questions "
+            "or force a new one. React naturally without explaining this tracking. Topic data:\n" + json.dumps(topics, ensure_ascii=False))
+
+
+def _resumed_topic_coverage(message, history, curiosity):
+    """Carry existing coverage even when selecting a NEW question is disallowed."""
+    topic = _reopened_subject(message)
+    if not topic and re.fullmatch(r"(?:o que (?:e que )?gostavas de perceber melhor|"
+                                 r"what would you like to understand better)\??", normalize(message).strip()):
+        latest_user = next((m.get("content", "") for m in reversed(history) if m.get("role") == "user"), "")
+        topic = _reopened_subject(latest_user)
+    if not topic:
+        return ""
+    words = {w[:4] for w in _topic_terms(topic)}
+    covered = []
+    for record in curiosity.get("topics", {}).values():
+        aspects = record["asked"] | record["answered"]
+        complete = {"appeal", "origin"} <= aspects or "perspective" in aspects
+        if complete and words & {w[:4] for w in _topic_terms(record["topic"])}:
+            covered.append(record["topic"])
+    return _covered_topics_instruction(covered) if covered else ""
 
 
 def _question_goal(entry, history, personal_model, curiosity=None, message=""):
@@ -458,9 +484,7 @@ def grounded_guidance(message, history, memory, personal_model, *, questions_pau
                     break
     if not evidence:
         if covered:
-            return ("CONVERSATION_TOPIC_COVERED: The configured aspects of these topics have already been asked or answered "
-                    "in this conversation. This is coverage, not proof of knowing every answer. Do not repeat the questions "
-                    "or force a new one. React naturally without explaining this tracking. Topic data:\n" + json.dumps(covered, ensure_ascii=False)), ["CONVERSATION_STATE"]
+            return _covered_topics_instruction(covered), ["CONVERSATION_STATE"]
         return ("No verified personal topic was retrieved for this invitation. Do not invent plans, a free day, hobbies or shared decisions. "
                 "This does not prove that the user has no tasks. Respond to the invitation with one relaxed conversational direction, "
                 "not an intake form or a demand for more context. Simply chatting is fine. Do not claim to know the schedule or add a generic service question."), []
@@ -514,10 +538,12 @@ def question_discipline_guidance(engine, message):
                 "Do not turn sharing into advice or ask for facts already given. Curiosity never authorizes a memory write. " + evidence_rule + "\n"
                 + guidance), sources, True
     instruction = localize("composer.question_discipline.suppress_optional_followup", engine.response_language)
+    coverage = _resumed_topic_coverage(message, history, session.curiosity) if not busy and engine.presence.can_store_memory() else ""
     return (instruction + "\nVary the phrasing and react to the person; do not repeat a stock line. "
             "If recent assistant turns already asked questions, acknowledge or respond without another optional interview question. "
             "Do not ask the user to explain an improvement they just said they cannot explain. " + evidence_rule
-            + ("\n" + refusal if refusal else "") + ("\n" + pause if pause else "")), [], False
+            + ("\n" + refusal if refusal else "") + ("\n" + pause if pause else "")
+            + ("\n" + coverage if coverage else "")), ["CONVERSATION_STATE"] if coverage else [], False
 
 
 def unsupported_plan_claim(response, user_messages=()):

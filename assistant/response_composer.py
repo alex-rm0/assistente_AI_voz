@@ -109,6 +109,9 @@ def _closing_line(request: ComposerRequest, *, english: bool, questions_paused=N
     # user message (7/9 real replies still ended with a question). When it
     # applies, that invitation is replaced by a short note in the same
     # position; the language anchor (_with_language_anchor) stays last.
+    if "CONVERSATION_TOPIC_COVERED:" in request.question_discipline_instruction:
+        return ("(React without restarting questions about the covered topic.)" if english else
+                "(Reage sem recome\u00e7ar as perguntas sobre o assunto j\u00e1 abordado.)")
     if (request.intent in {"conversation", "general_conversation", "conversa_normal", "social"}
             and (optional_question_constraint(request.user_message, request.history, paused=questions_paused)
                  or (selected_question_goal(request.question_discipline_instruction)
@@ -302,6 +305,8 @@ class ResponseComposer:
             reply = guard_declined_curiosity(reply, request.user_message, request.history,
                                              request.question_discipline_instruction, request.response_language,
                                              questions_paused=questions_paused)
+        elif request.intent == "general_knowledge_query" and "CONVERSATION_TOPIC_COVERED:" in request.question_discipline_instruction:
+            reply = guard_selected_question(reply, request.question_discipline_instruction, request.response_language)
         return guard_memory_claim(reply, request.response_language) if request.intent in {"conversation", "general_conversation", "social"} else reply
 
     def regenerate(

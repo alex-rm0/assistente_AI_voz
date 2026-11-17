@@ -163,6 +163,84 @@ def test_forgetting_a_topic_removes_its_transient_coverage(tmp_path):
     assert "aguarelas" not in repr(engine._work_session.curiosity)
 
 
+def covered_interest_engine(tmp_path):
+    engine, local = interest_engine(tmp_path)
+    local.replies = ["Understood."]
+    engine.respond("Comecei a pintar aguarelas em crianca.")
+    evict_interest_history(engine)
+    engine._remember_pair("Outro assunto.", "What about the project?")
+    engine._remember_pair("Ainda nao sei.", "What about the deadline?")
+    return engine, local
+
+
+def test_reopening_keeps_coverage_even_when_question_budget_blocks_new_curiosity(tmp_path):
+    engine, _ = covered_interest_engine(tmp_path)
+    instruction = engine._presence_question_discipline_instruction("Agora podemos falar de pintura.", "GENERAL_CONVERSATION")
+    assert "CONVERSATION_TOPIC_COVERED:" in instruction
+    assert "QUESTION_GOAL:" not in instruction
+
+
+@pytest.mark.parametrize("language", ["en-GB", "pt-PT"])
+def test_followup_retains_covered_topic_in_general_knowledge_payload_and_output(tmp_path, language):
+    engine, local = covered_interest_engine(tmp_path)
+    engine._set_response_language(language)
+    saved = engine.personal_model.list_entries()
+    local.replies = ["Understood." if language == "en-GB" else "Percebo."]
+    engine.respond("Agora podemos falar de pintura.")
+    local.replies = ["I see. What draws you to painting?" if language == "en-GB" else "Percebo. O que te atrai na pintura?"]
+    reply = engine.respond("O que e que gostavas de perceber melhor?")
+    assert "CONVERSATION_TOPIC_COVERED:" in local.calls[-1]["messages"][0]["content"]
+    assert "?" not in reply
+    assert engine.get_last_turn_telemetry()["llm_calls"] == 1
+    assert engine.personal_model.list_entries() == saved
+
+
+@pytest.mark.parametrize("message", ["Qual e a capital de Franca?", "O que e uma aguarela?", "Quero aprender uma tecnica de pintura."])
+def test_covered_interest_does_not_suppress_new_information_or_explicit_help_requests(tmp_path, message):
+    engine, _ = covered_interest_engine(tmp_path)
+    engine._remember_pair("Agora podemos falar de pintura.", "Understood.")
+    instruction = engine._presence_question_discipline_instruction(message, "GENERAL_CONVERSATION")
+    assert "CONVERSATION_TOPIC_COVERED:" not in instruction
+
+
+def test_partial_coverage_does_not_become_a_blanket_question_veto(tmp_path):
+    engine, _ = interest_engine(tmp_path)
+    engine._remember_pair("Outra coisa.", "What about the project?")
+    engine._remember_pair("Nao sei.", "What about the deadline?")
+    instruction = engine._presence_question_discipline_instruction("Agora podemos falar de pintura.", "GENERAL_CONVERSATION")
+    assert "CONVERSATION_TOPIC_COVERED:" not in instruction
+
+
+def test_followup_does_not_use_an_older_topic_when_the_latest_user_changed_subject(tmp_path):
+    engine, _ = covered_interest_engine(tmp_path)
+    engine._remember_pair("Agora podemos falar de pintura.", "Understood.")
+    engine._remember_pair("Hoje estou a preparar um projeto de fotografia.", "Understood.")
+    instruction = engine._presence_question_discipline_instruction("O que e que gostavas de perceber melhor?", "GENERAL_CONVERSATION")
+    assert "CONVERSATION_TOPIC_COVERED:" not in instruction
+
+
+def test_transient_coverage_does_not_override_task_required_questions(tmp_path):
+    from assistant.conversation_guidance import question_discipline_guidance
+    engine, _ = covered_interest_engine(tmp_path)
+    engine._work_session.active_task = object()
+    instruction, _, optional = question_discipline_guidance(engine, "Agora podemos falar de pintura.")
+    assert "CONVERSATION_TOPIC_COVERED:" not in instruction
+    assert not optional
+
+
+@pytest.mark.parametrize("reply,expected", [
+    ('You mentioned "pintar aguarelas" earlier. Do you have a preference for watercolour techniques?',
+     'You mentioned "pintar aguarelas" earlier.'),
+    ('O "Lume" e fotografia. Queres falar sobre aguarelas?', 'O "Lume" e fotografia.'),
+    ('The example says: "What draws you to painting?"', 'The example says: "What draws you to painting?"'),
+    ('O exemplo e: \u201cO que te atrai na pintura?\u201d', 'O exemplo e: \u201cO que te atrai na pintura?\u201d'),
+    ('The text contains `What draws you to painting?`.', 'The text contains `What draws you to painting?`.'),
+])
+def test_covered_topic_guard_masks_quotes_without_exempting_unquoted_questions(reply, expected):
+    from assistant.conversation_guidance import guard_selected_question
+    assert guard_selected_question(reply, "CONVERSATION_TOPIC_COVERED: painting", "en-GB") == expected
+
+
 @pytest.mark.parametrize("intent", ["general_conversation", "general_knowledge_query"])
 @pytest.mark.parametrize("language,reply", [
     ("en-GB", "You're interested in improving your watercolour painting skills."),
