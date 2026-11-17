@@ -82,6 +82,54 @@ def guard_personal_goal_claims(reply, message, history, language, background=())
     return (" ".join(kept) or ("I see." if language == "en-GB" else "Percebo.")) if blocked else reply
 
 
+# Closed activity types: these patterns do not validate dates or arbitrary plans.
+_PLAN_OBJECT = r"(?:(?:um|uma|o|a|an?|the) )?"
+# Noun, source action, relative-clause verb, accepts a dated 'have' event.
+_FUTURE_ACTIVITIES = (
+    (r"(?:pinturas?|paintings?)", r"(?:pintar|paint(?:ing)?|(?:fazer|criar|make|create) " + _PLAN_OBJECT + r"(?:pinturas?|paintings?))", r"(?:fazer|pintar|criar|make|paint|create)", False),
+    (r"(?:viage(?:m|ns)|trips?)", r"(?:viajar|travel|(?:fazer|make|take|go on) " + _PLAN_OBJECT + r"(?:viage(?:m|ns)|trips?))", r"(?:fazer|realizar|make|take)", True),
+    (r"(?:reuniao|reunioes|meetings?)", r"(?:ter|have|attend) " + _PLAN_OBJECT + r"(?:reuniao|reunioes|meetings?)", r"(?:ter|realizar|have|attend)", True),
+    (r"(?:relatorios?|reports?)", r"(?:fazer|escrever|preparar|write|prepare) " + _PLAN_OBJECT + r"(?:relatorios?|reports?)", r"(?:escrever|preparar|write|prepare)", False),
+)
+_SELF_PLAN = r"^(?:(?:eu )?(?:vou|planeio|tenciono|estou a planear)|i (?:will|plan to|intend to)|i(?:'m| am) (?:going|planning) to|i'll)\s+(.+)"
+_UPCOMING_CUE = r"\b(?:amanha|tomorrow|next|proxim[ao]|segunda|terca|quarta|quinta|sexta|sabado|domingo|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b"
+
+
+def guard_future_activity_claims(reply, message, history, language, background=()):
+    """A liking/habit is not evidence of 'the activity you are going to do'."""
+    scheduled = {}
+    sources = [*background, *(m.get("content", "") for m in history if m.get("role") == "user"), message]
+    for source in sources:
+        source = _normal(re.sub(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d|\u00ab[^\u00bb\n]*\u00bb|`[^`]*`', "", source)).replace("won't", "will not")
+        for part in re.findall(r"[^.!?;\n]+[.!?;]?", source):
+            text = part.strip()
+            if text.endswith("?") or re.search(r"\b(?:if|se|maybe|talvez|might|could)\b", text):
+                continue
+            denied = bool(re.search(r"\b(?:nao|not|never|no longer)\b", text))
+            text = " ".join(re.sub(r"\b(?:nao|not|never|no longer)\b", "", text).split())
+            text = re.sub(r"^(?:ja|agora|now|hoje|today|amanha|tomorrow)[, ]+", "", text)
+            plan = re.match(_SELF_PLAN, text)
+            upcoming = bool(re.search(_UPCOMING_CUE, part))
+            present = re.match(r"^(?:i'm|i am|estou a) (.+)", text) if upcoming else None
+            held = re.match(r"^(?:tenho|i have|i've got) (.+)", text) if upcoming or denied else None
+            for kind, (noun, action, _, can_have_event) in enumerate(_FUTURE_ACTIVITIES):
+                body = plan[1] if plan else present[1] if present else ""
+                if (body and re.match(action + r"\b", body)) or (can_have_event and held and re.match(_PLAN_OBJECT + noun + r"\b", held[1])):
+                    scheduled[kind] = not denied
+    masked = re.sub(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d|\u00ab[^\u00bb\n]*\u00bb|`[^`]*`', lambda m: " " * len(m[0]), reply)
+    kept, blocked = [], False
+    for part in re.finditer(r"[^.!?]+[.!?]?", masked):
+        text = _normal(part[0])
+        unsupported = any(not scheduled.get(kind, False) and re.search(
+            r"\b" + noun + r"\s+(?:que (?:tu )?(?:vais|iras)|(?:(?:that|which) )?(?:you(?:'re| are) going to|you'll|you will))\s+" + verb + r"\b", text)
+            for kind, (noun, _, verb, _) in enumerate(_FUTURE_ACTIVITIES))
+        if unsupported:
+            blocked = True
+        else:
+            kept.append(reply[part.start():part.end()].strip())
+    return (" ".join(kept) or ("I see." if language == "en-GB" else "Percebo.")) if blocked else reply
+
+
 _WEATHER_VALUES = (r"\b(?:sol|ensolarad\w*|sunny|sunshine)\b", r"\b(?:chover|chuva|rainy|raining)\b",
                    r"\b(?:nublado|cloudy|overcast)\b", r"\b(?:nevar|neve|snowing|snowy)\b",
                    r"\b(?:agradavel|pleasant|lovely)\b")

@@ -18,7 +18,7 @@ from assistant.conversation_guidance import (
     selected_question_goal,
 )
 from assistant.event_grounding import current_event, guard_explicit_grandparent, guard_project_question
-from assistant.conversational_claims import guard_conversational_claims, guard_personal_goal_claims
+from assistant.conversational_claims import guard_conversational_claims, guard_personal_goal_claims, guard_future_activity_claims
 from assistant.personal_facts import missing_personal_fact_reply
 from assistant.personal_memory_commands import guard_memory_claim, relevant_personal_request
 from assistant.privacy import PERSONAL, PRIVATE
@@ -296,8 +296,11 @@ class ResponseComposer:
         if event is not None:
             reply = event.guard(reply, request.response_language)
         if conversational or request.intent == "general_knowledge_query":
+            personal_evidence = _personal_evidence(request)
             reply = guard_personal_goal_claims(reply, request.user_message, request.history,
-                                               request.response_language, _personal_evidence(request))
+                                               request.response_language, personal_evidence)
+            reply = guard_future_activity_claims(reply, request.user_message, request.history,
+                                                request.response_language, personal_evidence)
         if conversational:
             reply = guard_conversational_claims(reply, request.user_message, request.history,
                                                request.response_language, _personal_evidence(request))

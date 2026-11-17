@@ -524,6 +524,99 @@ def test_a_question_about_having_a_goal_does_not_itself_confirm_that_goal():
     assert guard_personal_goal_claims(reply, "Do I want to learn watercolour techniques?", [], "en-GB") != reply
 
 
+@pytest.mark.parametrize("intent", ["general_conversation", "general_knowledge_query"])
+@pytest.mark.parametrize("language,reply", [
+    ("pt-PT", "Gostava de saber mais sobre a pintura que vais fazer. Vais usar aguarelas?"),
+    ("en-GB", "Tell me about the painting you're going to make. Will you use watercolours?"),
+])
+def test_liking_does_not_establish_a_future_activity(monkeypatch, intent, language, reply):
+    from assistant.response_composer import ComposerRequest, ResponseComposer
+    monkeypatch.setattr("assistant.response_composer.load_core_profile", lambda: None)
+    calls = []
+    def chat(*args, **kwargs):
+        calls.append(kwargs)
+        return reply
+    result = ResponseComposer(SimpleNamespace(chat=chat)).compose(ComposerRequest(
+        intent=intent, user_message="Agora podemos falar de pintura.", response_language=language,
+        context="Personal facts: gosto de pintar aguarelas"))
+    assert result == ("Vais usar aguarelas?" if language == "pt-PT" else "Will you use watercolours?")
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("message,reply", [
+    ("Gosto de pintar aguarelas.", "Tens pintado ultimamente?"),
+    ("I enjoy painting.", "Have you been painting lately?"),
+    ("Gosto de pintar aguarelas.", "Vais pintar amanha?"),
+    ("I enjoy painting.", "Are you going to paint tomorrow?"),
+    ("Gosto de pintar aguarelas.", "Se fores pintar, podemos falar das cores."),
+    ("I enjoy painting.", "If you decide to paint, we can discuss colours."),
+    ("Gosto de pintar aguarelas.", 'O exemplo diz: "a pintura que vais fazer".'),
+    ("Gosto de pintar aguarelas.", 'O exemplo diz: \u00aba pintura que vais fazer\u00bb.'),
+    ("Vou fazer uma pintura amanha.", "A pintura que vais fazer sera em aguarela?"),
+    ("I'm going to make a painting tomorrow.", "The painting you're going to make will use watercolours?"),
+    ("Vou fazer uma pintura amanha. Podes ajudar?", "Tell me about the painting you're going to make."),
+    ("Vou pintar amanha.", "Tell me about the painting you're going to make."),
+    ("Estou a planear fazer uma pintura.", "Tell me about the painting you're going to make."),
+    ("I'm planning to paint tomorrow.", "A pintura que vais fazer sera em aguarela?"),
+    ("Hoje vou fazer uma pintura.", "Tell me about the painting you're going to make."),
+    ("Today I'm going to make a painting.", "A pintura que vais fazer sera em aguarela?"),
+])
+def test_future_activity_guard_preserves_neutral_questions_quotes_and_explicit_plans(message, reply):
+    from assistant.conversational_claims import guard_future_activity_claims
+    assert guard_future_activity_claims(reply, message, [], "en-GB") == reply
+
+
+@pytest.mark.parametrize("message", [
+    "Gosto de pintar aguarelas.", "Pinto todos os domingos.", "Pintei ontem.",
+    "Nao vou fazer uma pintura.", "Talvez va fazer uma pintura.",
+    "O Joao vai fazer uma pintura.", 'O exemplo diz: "Vou fazer uma pintura."',
+    "Vou ajudar o Joao a fazer uma pintura.",
+    "Vou fazer um relatorio sobre pintura.", "Vou fazer uma pesquisa sobre uma pintura.",
+])
+def test_habit_past_negation_uncertainty_and_other_people_do_not_establish_future_activity(message):
+    from assistant.conversational_claims import guard_future_activity_claims
+    reply = "A pintura que vais fazer sera em aguarela?"
+    assert guard_future_activity_claims(reply, message, [], "pt-PT") != reply
+
+
+@pytest.mark.parametrize("message", ["Ja nao vou fazer uma pintura.", "I won't make a painting."])
+def test_revoked_plan_is_not_reintroduced_from_history(message):
+    from assistant.conversational_claims import guard_future_activity_claims
+    history = [{"role": "user", "content": "Vou fazer uma pintura amanha."}]
+    reply = "Tell me about the painting you're going to make."
+    assert guard_future_activity_claims(reply, message, history, "en-GB") != reply
+
+
+def test_assistant_claim_is_not_evidence_but_user_plan_in_history_is():
+    from assistant.conversational_claims import guard_future_activity_claims
+    reply = "Tell me about the painting you're going to make."
+    assistant = [{"role": "assistant", "content": "You're going to make a painting tomorrow."}]
+    user = [{"role": "user", "content": "I'm going to make a painting tomorrow."}]
+    assert guard_future_activity_claims(reply, "Let's discuss painting.", assistant, "en-GB") != reply
+    assert guard_future_activity_claims(reply, "Let's discuss painting.", user, "en-GB") == reply
+
+
+@pytest.mark.parametrize("plan,claim", [
+    ("Vou fazer uma viagem.", "The trip you're going to take sounds interesting."),
+    ("Vou ter uma reuniao.", "A reuniao que vais ter sera longa?"),
+    ("Vou escrever um relatorio.", "Tell me about the report you'll write."),
+])
+def test_future_activity_guard_applies_beyond_painting(plan, claim):
+    from assistant.conversational_claims import guard_future_activity_claims
+    assert guard_future_activity_claims(claim, "Quero conversar.", [], "en-GB") != claim
+    assert guard_future_activity_claims(claim, plan, [], "en-GB") == claim
+
+
+@pytest.mark.parametrize("plan,claim", [
+    ("Tenho uma reuniao amanha.", "A reuniao que vais ter sera longa?"),
+    ("I have a trip next week.", "The trip you're going to take sounds interesting."),
+    ("I'm painting tomorrow.", "Tell me about the painting you're going to make."),
+])
+def test_dated_present_tense_can_also_establish_an_upcoming_activity(plan, claim):
+    from assistant.conversational_claims import guard_future_activity_claims
+    assert guard_future_activity_claims(claim, plan, [], "en-GB") == claim
+
+
 @pytest.mark.parametrize("reply", [
     "It seems you've been a bit busy lately.",
     "It's good to hear from you again. Has your time in Aveiro been keeping you busy?",
