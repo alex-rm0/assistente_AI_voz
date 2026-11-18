@@ -126,7 +126,7 @@ from assistant.personal_assistant import (
     generate_task_summary,
 )
 from assistant.personal_model import PersonalModel, infer_category
-from assistant.conversation_guidance import question_discipline_guidance, is_open_invitation, remove_repeated_service_question, unsupported_plan_claim, social_wellbeing_reply, update_optional_question_pause, record_curiosity_turn
+from assistant.conversation_guidance import question_discipline_guidance, is_open_invitation, remove_repeated_service_question, unsupported_plan_claim, social_wellbeing_reply, update_optional_question_pause, record_curiosity_turn, enforce_optional_question_pause
 from assistant.presence_decision import (
     REASON_VAGUE_ACTION_REFERENCE,
     PersonalCandidate,
@@ -7011,7 +7011,7 @@ class AssistantEngine:
                 self._turn_trace["language_guard_triggered"] = True
         if language_mismatch_detected:
             _log_language_audit(response_language=self.response_language, source=source)
-
+        final_response = enforce_optional_question_pause(self, user_message, final_response, selected_path, final_response_source, technical or tool_confirmation)
         self._update_pending_user_intent(user_message, final_response, final_response_source, technical, tool_confirmation)
         self._response_debug(
             source=source,

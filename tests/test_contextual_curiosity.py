@@ -1640,3 +1640,150 @@ def test_composer_uses_authoritative_session_pause_instead_of_old_history(tmp_pa
         history=[{"role": "user", "content": "No more questions for now."}])
     assert engine.response_composer.compose(request) == reply
     assert "OPTIONAL_QUESTIONS_PAUSED:" not in local.calls[-1]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
+def test_real_pause_without_me_is_recorded_before_the_response(tmp_path, language):
+    engine, local = build(tmp_path, language)
+    local.replies = ["Percebo. Queres continuar a falar de pintura?" if language == "pt-PT" else
+                     "I'll keep the conversation straightforward. Would you like to continue discussing your artwork?"]
+    reply = engine.respond("Por agora, n\u00e3o fa\u00e7as mais perguntas.")
+    assert engine._work_session.optional_questions_paused is True
+    assert "?" not in reply
+
+
+@pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
+@pytest.mark.parametrize("source", ["RESPONSE_COMPOSER", "COMPOSER_REGENERATED", "AGENT_DIRECT", "SOCIAL_FAST_PATH"])
+def test_finalization_enforces_pause_after_any_conversational_generation(tmp_path, language, source):
+    engine, local = build(tmp_path, language)
+    engine.respond("No more questions for now.")
+    calls = len(local.calls)
+    message = "Voltei." if language == "pt-PT" else "I'm back."
+    raw = "Percebo. Como correu o teu dia?" if language == "pt-PT" else "Understood. How was your day?"
+    engine._begin_turn_trace(message)
+    reply = engine._complete_turn(message, raw, source, selected_path="GENERAL_CONVERSATION")
+    assert "?" not in reply and reply != raw
+    assert engine._work_session.optional_questions_paused is True
+    assert len(local.calls) == calls
+    assert "?" not in engine.memory.load_current_conversation()[-1]["content"]
+
+
+@pytest.mark.parametrize("language,raw,expected", [
+    ("pt-PT", "A recurs\u00e3o resolve um problema atrav\u00e9s de casos mais pequenos. Queres um exemplo?",
+     "A recurs\u00e3o resolve um problema atrav\u00e9s de casos mais pequenos."),
+    ("en-GB", "Recursion solves a problem through smaller cases. Would you like an example?",
+     "Recursion solves a problem through smaller cases."),
+])
+def test_pause_preserves_requested_explanation_in_finalization(tmp_path, language, raw, expected):
+    engine, _ = build(tmp_path, language)
+    engine._work_session.optional_questions_paused = True
+    message = "Explica recursao."
+    engine._begin_turn_trace(message)
+    assert engine._complete_turn(message, raw, "RESPONSE_COMPOSER",
+        selected_path="GENERAL_KNOWLEDGE_QUERY") == expected
+
+
+@pytest.mark.parametrize("message,raw", [
+    ("Quote that question.", 'The question was "How did you start?".'),
+    ("Show the code example.", 'Use `ready ? yes : no`.'),
+    ("Write one question for Joana.", "What time suits you?"),
+    ("Write questions for Joana.", "What time suits you?"),
+])
+def test_pause_does_not_censor_requested_or_quoted_content(tmp_path, message, raw):
+    engine, _ = build(tmp_path)
+    engine._work_session.optional_questions_paused = True
+    engine._begin_turn_trace(message)
+    assert engine._complete_turn(message, raw, "RESPONSE_COMPOSER",
+        selected_path="GENERAL_CONVERSATION") == raw
+    assert engine._work_session.optional_questions_paused is True
+
+
+def test_request_for_a_reply_without_questions_does_not_authorize_questions(tmp_path):
+    engine, _ = build(tmp_path)
+    engine._work_session.optional_questions_paused = True
+    message = "Write a short reply, without questions."
+    engine._begin_turn_trace(message)
+    assert engine._complete_turn(message, "Understood. How was your day?", "RESPONSE_COMPOSER",
+        selected_path="GENERAL_CONVERSATION") == "Understood."
+
+
+def test_pause_stage_itself_preserves_multiple_requested_questions(tmp_path):
+    from assistant.conversation_guidance import enforce_optional_question_pause
+    engine, _ = build(tmp_path)
+    engine._work_session.optional_questions_paused = True
+    text = "What time suits you? Which day works best?"
+    assert enforce_optional_question_pause(engine, "Write two questions for Joana.", text,
+        "GENERAL_CONVERSATION", "RESPONSE_COMPOSER") == text
+
+
+@pytest.mark.parametrize("protected", ["technical", "tool_confirmation"])
+def test_final_pause_preserves_permission_and_technical_prompts(tmp_path, protected):
+    engine, _ = build(tmp_path)
+    engine._work_session.optional_questions_paused = True
+    engine._begin_turn_trace("Abre o ficheiro.")
+    question = "Shall I open the file?"
+    assert engine._complete_turn("Abre o ficheiro.", question, "RESPONSE_COMPOSER",
+        selected_path="GENERAL_CONVERSATION", **{protected: True}) == question
+
+
+@pytest.mark.parametrize("language,question", [("pt-PT", "Quando e o exame?"), ("en-GB", "When is the exam?")])
+def test_final_pause_preserves_canonical_task_clarification(tmp_path, language, question):
+    engine, _ = build(tmp_path, language)
+    engine._work_session.optional_questions_paused = True
+    engine._begin_turn_trace("Ajuda-me a estudar para o exame.")
+    assert engine._complete_turn("Ajuda-me a estudar para o exame.", question, "RESPONSE_COMPOSER",
+        selected_path="CLARIFYING_QUESTION") == question
+
+
+def test_final_pause_covers_conversational_refinement(tmp_path):
+    engine, _ = build(tmp_path)
+    engine._work_session.optional_questions_paused = True
+    engine._begin_turn_trace("I'm back.")
+    assert engine._complete_turn("I'm back.", "Understood. What would you like to discuss?", "RESPONSE_COMPOSER",
+        selected_path="CONVERSATIONAL_REFINEMENT") == "Understood."
+
+
+@pytest.mark.parametrize("language,raw", [
+    ("pt-PT", "Percebo. Conta-me como correu o teu dia."),
+    ("en-GB", "Understood. Tell me how your day went."),
+])
+def test_final_pause_covers_indirect_optional_questions(tmp_path, language, raw):
+    engine, _ = build(tmp_path, language)
+    engine._work_session.optional_questions_paused = True
+    engine._begin_turn_trace("Voltei.")
+    reply = engine._complete_turn("Voltei.", raw, "COMPOSER_REGENERATED",
+        selected_path="GENERAL_CONVERSATION")
+    assert reply == ("Percebo." if language == "pt-PT" else "Understood.")
+
+
+@pytest.mark.parametrize("language,resume,raw", [
+    ("pt-PT", "Ja podes voltar a fazer perguntas.", "Como te correu o dia?"),
+    ("en-GB", "You can ask me questions again.", "How was your day?"),
+])
+def test_explicit_resume_restores_questions_after_final_pause_guard(tmp_path, language, resume, raw):
+    engine, local = build(tmp_path, language)
+    engine.respond("No more questions for now.")
+    local.replies = [raw]
+    engine.respond(resume)
+    assert engine._work_session.optional_questions_paused is False
+    engine._begin_turn_trace("Voltei.")
+    assert engine._complete_turn("Voltei.", raw, "COMPOSER_REGENERATED",
+        selected_path="GENERAL_CONVERSATION") == raw
+
+
+@pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
+def test_real_pause_keeps_indispensable_email_questions_and_no_memory_write(tmp_path, language):
+    from assistant.personal_model import PersonalModel
+    engine, local = build(tmp_path, language)
+    engine.personal_model = PersonalModel(tmp_path / "personal")
+    engine.response_composer.personal_model = engine.personal_model
+    entries = engine.personal_model.list_entries(include_deleted=True)
+    engine.respond("Por agora, nao facas mais perguntas.")
+    calls = len(local.calls)
+    assert "?" in engine.respond("vamos escrever um mail")
+    artifact_id = engine._active_task_context.active_artifact_id
+    assert "?" in engine.respond("e para o Joao")
+    assert engine._active_task_context.active_artifact_id == artifact_id
+    assert engine._work_session.optional_questions_paused is True
+    assert len(local.calls) == calls
+    assert engine.personal_model.list_entries(include_deleted=True) == entries

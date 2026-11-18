@@ -14,7 +14,7 @@ from assistant.core_profile import _TOPIC_ALIASES
 _DECLINE = r"nao quero falar|prefiro nao falar|nao me apetece falar|don't want to talk|do not want to talk|leave .{0,40} aside|not now"
 
 _PAUSE_QUESTIONS = (
-    r"(?:(?:por agora|agora|hoje),? )?(?:nao quero (?:mais )?perguntas|sem (?:mais )?perguntas|nao me facas (?:mais )?perguntas)"
+    r"(?:(?:por agora|agora|hoje),? )?(?:nao quero (?:mais )?perguntas|sem (?:mais )?perguntas|nao (?:me )?facas (?:mais )?perguntas)"
     r"(?: (?:por agora|agora|hoje|por favor))*|"
     r"(?:(?:for now|please),? )?(?:i (?:don't|do not) want (?:any |any more |more )?questions|"
     r"no (?:more )?questions|(?:don't|do not) ask (?:me )?(?:any |any more |more )?questions)"
@@ -130,6 +130,36 @@ def guard_declined_curiosity(reply, message, history, instruction, language, *, 
     if optional and asks:
         return _acknowledge_without_question(reply, history, language)
     return reply
+
+
+def enforce_optional_question_pause(engine, message, reply, path, source, protected=False):
+    """Final boundary for conversational questions, not task or permission prompts."""
+    if (protected or not engine._work_session.optional_questions_paused
+            or path not in {"GENERAL_CONVERSATION", "GENERAL_KNOWLEDGE_QUERY", "CONVERSATIONAL_REFINEMENT", "SOCIAL_PATH", "FALLBACK"}
+            or source not in {"RESPONSE_COMPOSER", "COMPOSER_REGENERATED", "AGENT_DIRECT", "SOCIAL_FAST_PATH", "FALLBACK", "LOCAL_SAFE_FALLBACK"}):
+        return reply
+    requested_question = re.match(
+        r"^(?:(?:please|por favor|podes|can you|could you)[, ]+)?"
+        r"(?:write|draft|compose|repeat|quote|translate|rephrase|escreve|escrever|redige|redigir|repete|cita|traduz|reformula)\b"
+        r"\s+(?:(?:a|an|the|this|that|one|two|three|short|polite|uma|duas|tres|essa|esta|curta|breve|\d+)\s+){0,4}"
+        r"(?:questions?|perguntas?)\b", normalize(message))
+    if requested_question:
+        return reply
+    masked = re.sub(r'''```[\s\S]*?```|`[^`\n]*`|"[^"\n]*"|\u201c[^\u201d\n]*\u201d|\u00ab[^\u00bb\n]*\u00bb|(?<!\w)'[^'\n]+'(?!\w)''',
+                    lambda m: " " * len(m[0]), reply)
+    removed = []
+    for part in re.finditer(r"[^.!?\n]+[.!?]?", masked):
+        text = normalize(part[0]).strip()
+        if text.endswith("?") or re.match(r"^(?:tell me|diz-me|conta-me|(?:can|could|would) you (?:tell|suggest|explain))\b", text):
+            removed.append((part.start(), part.end()))
+    if not removed:
+        return reply
+    kept, start = [], 0
+    for left, right in removed:
+        kept.append(reply[start:left])
+        start = right
+    kept.append(reply[start:])
+    return "".join(kept).strip() or _acknowledge_without_question(reply, engine._recent_conversation_history(message), engine.response_language)
 
 
 def _question_budget(history):
