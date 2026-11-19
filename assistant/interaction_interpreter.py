@@ -573,7 +573,8 @@ def _attention_intent(normalized: str, work_session=None) -> AttentionIntent:
         return AttentionIntent(present=True, action="keep_visible", target_phrase=normalized, confidence=0.85, evidence="keep_visible")
     if contains_any_phrase(normalized, _ATTENTION_HIDE_OBJECT_PHRASES):
         return AttentionIntent(present=True, action="hide_object", target_phrase=normalized, confidence=0.8, evidence="hide_object")
-    if contains_any_phrase(normalized, _ATTENTION_MINIMIZE_PHRASES):
+    if (contains_any_phrase(normalized, _ATTENTION_MINIMIZE_PHRASES)
+            or re.match(r"^minimize (?:a task|a tarefa|the task)\b", normalized)):
         return AttentionIntent(present=True, action="minimize_object", target_phrase=normalized, confidence=0.85, evidence="minimize_object")
     if contains_any_phrase(normalized, _ATTENTION_FOCUS_PHRASES):
         return AttentionIntent(present=True, action="focus_object", target_phrase=normalized, confidence=0.8, evidence="focus_object")

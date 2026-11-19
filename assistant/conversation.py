@@ -4023,18 +4023,7 @@ class AssistantEngine:
     # handler's priority changes.
 
     def _try_attention_command(self, user_message: str) -> str | None:
-        """Phase 4 (section 5/20): a second authoritative Interaction
-        Interpreter axis, alongside REPRESENTATION_COMMAND -- explicit
-        attention/visibility commands ("não escondas o documento",
-        "minimiza o email", "traz o relatório para a frente", "mostra o
-        email outra vez") are claimed here, ahead of the plain
-        representation bridge, since they are about ONE object's
-        prominence, not the whole set's style. Target resolution reuses
-        the existing generic, domain-agnostic
-        assistant.representation.resolve_mentioned_object_ids; "isto"-style
-        deixis falls back to whatever is currently FOCUS. Never guesses
-        when nothing resolves -- returns a clarifying question instead of
-        silently acting on the wrong object."""
+        """Apply explicit visibility commands before representation changes."""
         context = self._active_document_context
         if context is not None and _active_document_followup_action(user_message, context.detected_content_type, bool(context.draft_content)) in {"display_draft", "compare_versions", "discard_draft", "restore_previous_draft"}:
             return None
@@ -4054,7 +4043,14 @@ class AssistantEngine:
             "attention_show_again" if intent.action == "show_again" else "attention",
         )
         target_ids = [match.object_id for match in target_resolution.matches if match.object_id]
-        if (
+        normalized = _normalize_text(user_message).strip(" .!?")
+        named_email = re.fullmatch(r"minimize a task do email da (.+)", normalized) if intent.action == "minimize_object" else None
+        if named_email:
+            recipient = re.sub(r"\be (?:da|do) ", "e ", named_email[1])
+            candidates = [obj.id for obj in self._work_session.objects.values() if obj.kind == "writing_task"
+                          and _normalize_text(str(obj.payload.get("recipient") or "")) == recipient]
+            target_ids = candidates if len(candidates) == 1 else []
+        elif (
             not target_ids
             and intent.action in ("minimize_object", "hide_object", "show_again")
         ):
@@ -4062,23 +4058,20 @@ class AssistantEngine:
             if collection_resolution.matches and not collection_resolution.ambiguous:
                 target_resolution = collection_resolution
                 target_ids = [match.object_id for match in collection_resolution.matches if match.object_id]
-        if not target_ids:
+        if not target_ids and not named_email:
             attention_state = self._work_session.attention
             focus_id = attention_state.focus_object_id if attention_state is not None else ""
             if intent.action != "show_again" and focus_id:
                 target_ids = [focus_id]
+            elif intent.action == "minimize_object" and contains_any_phrase(normalized, ("esta tarefa",)):
+                states = attention_state.object_states if attention_state is not None else {}
+                visible = [obj for obj in self._work_session.objects.values()
+                           if states.get(obj.id, obj.state) in {_ATTN_ACTIVE, _ATTN_FOCUS, _ATTN_GLANCEABLE}]
+                if len(visible) == 1 and visible[0].kind == "writing_task":
+                    target_ids = [visible[0].id]
 
         if not target_ids and intent.action == "show_again":
-            # Section 16: an unresolvable "show again" is exactly the same
-            # shape as the EXISTING bare "mostra outra vez" restore_
-            # representation trigger (assistant.representation) -- e.g.
-            # "mostra-me outra vez as opções, mas em lista" also matches
-            # show_again structurally, but names no specific object AND
-            # asks for a style change, which only the representation
-            # bridge actually knows how to do generically (it already
-            # resurfaces every known object by default). Falling through
-            # (instead of asking "a que objeto te referes?") lets that
-            # bridge take the turn instead of dead-ending it.
+            # Let the representation bridge handle bare restore and style commands.
             return None
 
         if self._turn_trace is not None:
@@ -4091,7 +4084,7 @@ class AssistantEngine:
                 self._turn_trace["attention_command_latency_ms"] = (time.perf_counter() - started_at) * 1000
                 self._turn_trace["attention_target_resolution_source"] = target_resolution.source
                 self._turn_trace["attention_target_resolution_ambiguous"] = target_resolution.ambiguous
-            return "A que objeto te referes? Ainda não consigo identificar qual."
+            return "Which item do you mean?" if self.response_language == "en-GB" else "A que objeto te referes? Ainda não consigo identificar qual."
 
         source = "voice_command"
         if intent.action == "keep_visible":
@@ -4128,7 +4121,7 @@ class AssistantEngine:
         elif intent.action == "minimize_object":
             for object_id in target_ids:
                 set_attention(self._work_session, object_id, _ATTN_MINIMIZED, source=source)
-            response = "Minimizei."
+            response = "Minimised." if self.response_language == "en-GB" else "Minimizei."
         elif intent.action == "focus_object":
             for object_id in target_ids:
                 set_attention(self._work_session, object_id, _ATTN_FOCUS, source=source)

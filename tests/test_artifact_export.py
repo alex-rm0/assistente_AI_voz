@@ -1,7 +1,39 @@
+import json
+
 import pytest
 
-from assistant.conversation import ActiveTaskContext
+from assistant.conversation import ActiveTaskContext, SemanticObject, register_object
 from tests.test_automatic_routing_regressions import make_engine
+
+
+@pytest.mark.parametrize("command,expected_level", [
+    ("Ok, minimiza esta tarefa.", "minimized"),
+    ("Minimize a task do email da Joana e da Catarina.", "minimized"),
+    ("Minimize a task do email da Joana e da Katarina.", None),
+])
+def test_minimize_saved_writing_card_requires_a_resolved_target(tmp_path, command, expected_level):
+    engine, _, local, _ = make_engine(tmp_path, mode="local")
+    engine._set_response_language("en-GB")
+    card = register_object(engine._work_session, SemanticObject(
+        id="writing-email-draft", kind="writing_task", title="Email to Joana and Catarina",
+        payload={"task_type": "compose_email", "recipient": "Joana e Catarina",
+                 "status": "draft_ready", "saved_file": "workspace/draft.txt"}, state="active",
+    ))
+
+    response = engine.respond(command)
+    trace = engine.get_last_turn_telemetry()
+    assert trace["selected_path"] == "ATTENTION_COMMAND"
+    assert trace["attention_command_executed"] == bool(expected_level)
+    assert expected_level == (engine._work_session.attention.object_states.get(card.id)
+                              if engine._work_session.attention else None)
+    assert local.calls == []
+    if expected_level:
+        assert "minimised" in response.lower()
+        events = map(json.loads, engine.consume_ui_events())
+        assert any(event["type"] == "attention_changed" and event["object_states"][card.id] == "minimized"
+                   for event in events)
+    else:
+        assert response == "Which item do you mean?"
 
 
 @pytest.mark.parametrize("message", ["Ando a ler mais à noite.", "Estou a ler mais antes de dormir."])
