@@ -14,7 +14,9 @@ from assistant.core_profile import _TOPIC_ALIASES
 _DECLINE = r"nao quero falar|prefiro nao falar|nao me apetece falar|don't want to talk|do not want to talk|leave .{0,40} aside|not now"
 
 _PAUSE_QUESTIONS = (
-    r"(?:(?:por agora|agora|hoje),? )?(?:nao quero (?:mais )?perguntas|sem (?:mais )?perguntas|nao (?:me )?facas (?:mais )?perguntas)"
+    r"(?:(?:por agora|agora|hoje),? )?(?:nao quero (?:mais )?perguntas|"
+    r"(?:(?:prefiro|preferia|podemos) (?:so )?(?:conversar|falar)(?: (?:um pouco|um bocadinho))?,? )?sem (?:mais )?perguntas|"
+    r"nao (?:me )?facas (?:mais )?perguntas)"
     r"(?: (?:por agora|agora|hoje|por favor))*|"
     r"(?:(?:for now|please),? )?(?:i (?:don't|do not) want (?:any |any more |more )?questions|"
     r"no (?:more )?questions|(?:don't|do not) ask (?:me )?(?:any |any more |more )?questions)"
