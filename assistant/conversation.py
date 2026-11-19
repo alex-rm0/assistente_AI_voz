@@ -10292,7 +10292,7 @@ def _extract_semantic_file_reference(message: str, output_file: str = "") -> str
         r"\b(?:documento|ficheiro|arquivo)\s+(.+?)(?:\s+(?:e|para|com|que|na|no)\b|$)",
         r"\b(?:o que est[áa]\s+(?:l[áa]\s+)?escrito\s+(?:em|no|na))\s+(.+?)(?:\s|$)",
         r"\b(?:conte[úu]do\s+(?:de|do|da))\s+(.+?)(?:\s|$)",
-        r"\b(?:quero ver|mostra(?:-me)?|l[êe]|ler|leias)\s+(.+?)(?:\s+(?:na íntegra|na integra|completo|todo|tudo)\b|$)",
+        r"\b(?:quero ver|mostra(?:-me)?|l[êe]|leias|(?<!ando a )(?<!estou a )ler)\s+(.+?)(?:\s+(?:na íntegra|na integra|completo|todo|tudo)\b|$)",
     )
     for pattern in patterns:
         match = re.search(pattern, text, flags=re.IGNORECASE)

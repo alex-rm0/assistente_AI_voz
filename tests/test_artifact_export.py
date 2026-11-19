@@ -4,6 +4,19 @@ from assistant.conversation import ActiveTaskContext
 from tests.test_automatic_routing_regressions import make_engine
 
 
+@pytest.mark.parametrize("message", ["Ando a ler mais à noite.", "Estou a ler mais antes de dormir."])
+def test_reading_habit_does_not_start_document_task(tmp_path, message):
+    engine, _, local, _ = make_engine(tmp_path, mode="local")
+    engine._set_response_language("en-GB")
+    for turn in (message, "Hoje preferia só conversar sem perguntas.", "A leitura tem-me ajudado a desligar."):
+        reply = engine.respond(turn)
+        assert engine.get_last_turn_telemetry()["selected_path"] == "GENERAL_CONVERSATION"
+        assert engine._pending_document_task is None
+    assert local.calls
+    assert engine._work_session.optional_questions_paused
+    assert "?" not in reply
+
+
 @pytest.mark.parametrize("language", ["pt-PT", "en-GB"])
 @pytest.mark.parametrize("task_type", ["plan_trip", "generic_comparison", "make_decision", "study_topic", "research_topic", "generic_activity", "writing"])
 def test_save_current_task_uses_real_content_without_a_filename_or_llm(tmp_path, language, task_type):
