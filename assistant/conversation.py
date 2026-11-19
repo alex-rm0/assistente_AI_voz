@@ -4164,20 +4164,19 @@ class AssistantEngine:
         return response
 
     def _try_open_workspace_reference(self, user_message: str) -> str | None:
-        """Phase 4 integration fix (section 5/7): "abre X" / "mostra X" /
-        "foca no X" / "foca na X" -- promotes an EXISTING workspace
-        activity/object to FOCUS instead of letting it fall through to
-        active-task continuation (which would either swallow the phrase
-        into that task's notes, section 2/12.A, or -- worse -- start a
-        brand-new task). This is deliberately an ATTENTION-only operation:
-        it never touches active_task/paused_task_stack (no task-switch,
-        section 11's "same objects, no recreation"), never creates a task,
-        never calls the LLM. Requires resolve_workspace_reference to find
-        an EXPLICIT, unambiguous match; unlike the deictic "foca nisto"
-        handled by _try_attention_command, an unresolvable target here
-        falls through untouched rather than defaulting to whatever is
-        currently FOCUS -- "abre a porta" naming nothing real must never be
-        misread as a no-op re-focus of the current object."""
+        """Open a uniquely identified saved email or focus an explicit workspace object."""
+        from assistant.writing_continuity import saved_email_open_candidates
+
+        files = saved_email_open_candidates(self, user_message) if self.presence.can_use_tools() else None
+        if files is not None:
+            english = self.response_language == "en-GB"
+            if len(files) > 1:
+                return ("Which file should I open? " if english else "Que ficheiro devo abrir? ") + ", ".join(files)
+            if not files:
+                return "I couldn't identify that saved email." if english else "Não consegui identificar esse email guardado."
+            request = DocumentTaskRequest(action="read", requested_output="full_contents")
+            return self._run_document_task_with_file(files[0], request, "saved_email")
+
         normalized_message = normalize_for_matching(user_message)
         context = self._active_document_context
         if context is not None and _active_document_followup_action(user_message, context.detected_content_type, bool(context.draft_content)) in {"display", "display_draft", "compare_versions", "discard_draft", "restore_previous_draft"}:

@@ -1,10 +1,38 @@
 """Resume email work from WorkSession, never from an absence assumption."""
 import re
+from pathlib import Path
 
 from assistant.attention import FOCUS, set_attention
 from assistant.response_language import localize
 from assistant.text_matching import normalize_for_matching
 from assistant.writing_corrections import current_email_object, email_objects
+
+
+def saved_email_open_candidates(engine, message):
+    """Resolve saved email exports by a distinct relative reference or subject."""
+    text = normalize_for_matching(message).strip(" .!?")
+    request = re.fullmatch(
+        r"(?:agora )?(?:quero que troques e )?(?:abre|abras|open) "
+        r"(?:o |the )?(?:(outro|other) )?(?:e-?mail|mail)(.*)", text,
+    )
+    if request is None:
+        return None
+    other, tail = request.groups()
+    subject = re.fullmatch(r" (?:regarding|sobre|about) (?:the |o |a )?(.+)", tail)
+    if subject is None and not (other and re.search(r"\b(?:workspace|ficheiro|file)\b", tail)):
+        return None
+    current = current_email_object(engine._work_session)
+    saved = str(current.payload.get("saved_file") or "") if current is not None else ""
+    if other and not saved:
+        return []
+    words = " ".join(re.findall(r"[^\W_]+", subject[1])) if subject else ""
+    names = []
+    for path in engine.workspace_path.glob("email_*.txt"):
+        stem = " ".join(re.findall(r"[^\W_]+", normalize_for_matching(path.stem)))
+        if path.is_file() and (not other or path.name != Path(saved).name) and (
+                not subject or bool(words and f" {words} " in f" {stem} ")):
+            names.append(path.name)
+    return sorted(names)
 
 
 def email_content_fragment(task, message, *, related=False):
