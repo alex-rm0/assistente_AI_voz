@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 
 from assistant.attention import FOCUS, set_attention
-from assistant.response_language import localize
+from assistant.response_language import localize, looks_mixed_for_language, translation_instruction
 from assistant.text_matching import normalize_for_matching
 from assistant.writing_corrections import current_email_object, email_objects
 
@@ -33,6 +33,94 @@ def saved_email_open_candidates(engine, message):
                 not subject or bool(words and f" {words} " in f" {stem} ")):
             names.append(path.name)
     return sorted(names)
+
+
+def requested_email_draft_language(message):
+    match = re.search(r"\bescrev(?:e|er|as)(?: (?:o |um )?(?:email|mail|rascunho))? em (portugues|ingles)\b",
+                      normalize_for_matching(message))
+    return ("pt-PT" if match[1] == "portugues" else "en-GB") if match else ""
+
+
+def draft_matches_language(draft, language):
+    header = "assunto" if language == "pt-PT" else "subject"
+    return bool(re.match(rf"^{header}: *[^\s\r\n][^\r\n]*\r?\n", draft, re.I)
+                and not looks_mixed_for_language(draft, language))
+
+
+_EMAIL_SIGNOFF = re.compile(
+    r"^(?:best regards|kind regards|regards|sincerely|yours sincerely|"
+    r"(?:com os melhores |melhores )?cumprimentos|atentamente|atenciosamente)[,.]? *\r?$",
+    re.I | re.M,
+)
+
+
+def try_translate_email_draft(engine, message):
+    text = normalize_for_matching(message).strip(" .!?")
+    request = re.fullmatch(
+        r"(?:(?:consegues|podes) )?traduz(?:ir)?( (?:o )?(?:e-?mail|mail|rascunho))? para (portugues|ingles)"
+        r"|(?:quero (?:apenas )?que passes|passa|muda) (?:a (?:lingua|linguagem) d[oe] |o )"
+        r"(?:e-?mail|mail|rascunho)(?: de (?:ingles|portugues))? para (portugues|ingles)", text,
+    )
+    if not request:
+        return None
+    english = engine.response_language == "en-GB"
+    session = engine._work_session
+    obj = current_email_object(session)
+    original = str(obj.payload.get("draft_content") or "") if obj else ""
+    if request[2] and not request[1]:
+        history = engine._recent_conversation_history(message, limit=2)
+        draft_replies = {original, draft_ready_confirmation(engine.response_language)}
+        if not history or history[-1]["role"] != "assistant" or history[-1]["content"] not in draft_replies:
+            return None
+    if not original:
+        return "Which draft should I translate?" if english else "Que rascunho queres que traduza?"
+
+    from assistant.response_composer import ComposerRequest
+
+    language = "pt-PT" if (request[2] or request[3]) == "portugues" else "en-GB"
+    recipient = normalize_for_matching(str(obj.payload.get("recipient") or ""))
+    plural = bool(re.search(r"\b(?:and|e)\b|,", recipient))
+    signoff = _EMAIL_SIGNOFF.search(original)
+    signature = original[signoff.end():].strip() if signoff else ""
+    translation_request = (
+        "Traduz este email para português de Portugal. Começa por «Assunto:». "
+        "Usa «partilhar» para «share» e «Cumprimentos» para «Best regards». "
+        "Mantém a assinatura exatamente como está no original."
+        if language == "pt-PT" else
+        "Translate this email into English. Start with “Subject:”. Copy the sender's signature exactly."
+    )
+    if plural and language == "pt-PT":
+        translation_request += " Usa o plural para os destinatários, incluindo «convosco» para «with you»."
+    translated = engine.response_composer.compose(ComposerRequest(
+        intent="writing_task", user_message=f"{translation_request}\n\n{original}",
+        response_language=language, temperature=0.0,
+        intent_instruction=translation_instruction(language) + " Preserve recipient names and use the translated subject label.",
+    )).strip()
+    header = re.search(r"^(?:assunto|subject):", translated, re.I | re.M)
+    if header and header.start() < 200:
+        translated = translated[header.start():]
+    names = set(re.findall(r"\w+", recipient)) - {"e", "and", "a", "o"}
+    if (not draft_matches_language(translated, language)
+            or not names.issubset(re.findall(r"\w+", normalize_for_matching(translated)))
+            or (signature and not translated.endswith("\n" + signature))
+            or (plural and language == "pt-PT" and re.search(r"\b(?:tu|te|contigo|tens|leste|viste|recebeste)\b",
+                                                             normalize_for_matching(translated)))
+            or sorted(re.findall(r"\d+", original)) != sorted(re.findall(r"\d+", translated))):
+        return "I couldn't reliably translate that draft." if english else "Não consegui traduzir esse rascunho com segurança."
+    obj.payload["draft_content"] = translated
+    obj.payload["draft_revision"] = int(obj.payload.get("draft_revision") or 0) + 1
+    obj.payload.pop("saved_file", None)
+    for task in [session.active_task, *session.paused_task_stack]:
+        if getattr(task, "active_artifact_id", "") == obj.id:
+            task.parameters["generated_draft"] = translated
+    engine._queue_semantic_object_sync(obj)
+    session.export_focus = ("writing", obj.id)
+    label = ("Portuguese" if language == "pt-PT" else "English") if english else ("português" if language == "pt-PT" else "inglês")
+    return f"I've translated the draft into {label}." if english else f"Traduzi o rascunho para {label}."
+
+
+def draft_ready_confirmation(language):
+    return "The draft is ready." if language == "en-GB" else "O rascunho está pronto."
 
 
 def email_content_fragment(task, message, *, related=False):

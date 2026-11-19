@@ -2080,9 +2080,12 @@ class AssistantEngine:
         if not _is_writing_execute_confirmation(normalized):
             return _writing_workflow_question(task, self.response_language)
 
-        return self._compose_pending_writing_draft(task)
+        from assistant.writing_continuity import requested_email_draft_language
+        return self._compose_pending_writing_draft(task, requested_email_draft_language(user_message))
 
-    def _compose_pending_writing_draft(self, task: PendingWritingTask) -> str:
+    def _compose_pending_writing_draft(self, task: PendingWritingTask, draft_language: str = "") -> str:
+        from assistant.writing_continuity import draft_matches_language, draft_ready_confirmation
+        language = draft_language or self.response_language
         draft = self.response_composer.compose(
             ComposerRequest(
                 intent="writing_task",
@@ -2095,8 +2098,8 @@ class AssistantEngine:
                     "Return only the email, with a Subject/Assunto line, greeting and body. "
                     "Do not append assistant commentary, system checks or conversational personality."
                 ),
-                response_language=self.response_language,
-                language_instruction=self._language_instruction(),
+                response_language=language,
+                language_instruction=response_language_instruction(language),
             )
         )
         draft = clean_new_email_subject(draft, task)
@@ -2111,13 +2114,15 @@ class AssistantEngine:
             return localize("writing.draft_rejected", self.response_language)
         if header.start() and header.start() < 200:
             draft = draft[header.start():].lstrip()
+        if draft_language and not draft_matches_language(draft, language):
+            return localize("writing.draft_rejected", self.response_language)
         self._pending_writing_task = None
         obj = self._work_session.objects[task.active_artifact_id]
         obj.payload["draft_content"] = draft
         obj.payload["draft_revision"] = 1
         obj.payload["status"] = "draft_ready"
         self._queue_semantic_object_sync(obj)
-        return draft
+        return draft_ready_confirmation(self.response_language) if language != self.response_language else draft
 
     def _ensure_pending_writing_artifact(self, task: PendingWritingTask) -> SemanticObject:
         if not task.active_artifact_id:
@@ -5364,11 +5369,12 @@ class AssistantEngine:
         return localize("writing.saved", self.response_language, path=f"workspace/{output}")
 
     def _try_writing_draft_followup(self, user_message: str) -> str | None:
+        from assistant.writing_continuity import try_translate_email_draft
         if not self.presence.can_use_tools():
             return None
         if _is_topic_shift_request(user_message):
             return None
-        correction_response = try_recipient_correction(self, user_message)
+        correction_response = try_translate_email_draft(self, user_message) or try_recipient_correction(self, user_message)
         if correction_response is not None:
             return correction_response
         text = _normalize_text(user_message)
