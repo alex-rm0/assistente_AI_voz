@@ -222,6 +222,14 @@ def try_written_email_reference(engine, message, *, read_only=False):
     clarification = clarify_pending_email_purpose(engine, message) if not read_only else None
     if clarification is not None:
         return clarification
+    if not read_only and engine.presence.can_use_tools():
+        command = text.strip(" .!?")
+        named = re.fullmatch(r"quero que voltes a (?:task|tarefa) d[oe] (?:e-?mail|mail) para (?:[oa] )?(.+)", command)
+        if named:
+            return try_resume_written_email(engine, recipient=named[1])
+        if command == "voltou a email" and email_objects(engine._work_session):
+            return ("Did you mean the email draft?" if engine.response_language == "en-GB"
+                    else "Estavas a referir-te ao rascunho do email?")
     read = is_email_read_request(message) or (not read_only and _elliptical_email_reference(text))
     if (read_only and not read) or not (read or is_email_resume_request(message)) or not engine.presence.can_use_tools():
         return None
@@ -286,14 +294,21 @@ def writing_workflow_question(task, response_language="pt-PT"):
     return localize("writing.ask_draft", response_language)
 
 
-def try_resume_written_email(engine):
+def try_resume_written_email(engine, *, recipient=""):
     session = engine._work_session
     contexts = [item for item in [session.active_task, *session.paused_task_stack]
                 if getattr(item, "task_type", "") == "compose_email" and item.status not in {"completed", "cancelled"}]
     # Canonical tasks retain their existing resume executor and capacity checks.
-    if contexts and session.writing_context is None:
+    if contexts and session.writing_context is None and not recipient:
         return None
-    obj = current_email_object(session)
+    if recipient:
+        matches = [obj for obj in email_objects(session) if obj.kind == "writing_task"
+                   and normalize_for_matching(obj.payload.get("recipient")) == recipient]
+        if len(matches) != 1:
+            return localize("writing.which_draft", engine.response_language)
+        obj = matches[0]
+    else:
+        obj = current_email_object(session)
     if obj is None:
         if email_objects(session):
             return localize("writing.which_draft", engine.response_language)
@@ -310,7 +325,7 @@ def try_resume_written_email(engine):
                                                "focus_object_id": attention.focus_object_id, "source": attention.source})
     engine._queue_semantic_object_sync(obj)
     session.export_focus = ("writing", obj.id)
-    if session.writing_context is not None:
+    if getattr(session.writing_context, "active_artifact_id", "") == obj.id:
         engine._record_writing_workflow_trace(session.writing_context)
         return writing_workflow_question(session.writing_context, engine.response_language)
     return ("The email draft is still here. What would you like to change?" if engine.response_language == "en-GB"
