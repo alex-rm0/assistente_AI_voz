@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 PROTOTYPE = ROOT / "prototype_web_ui"
@@ -1117,6 +1119,64 @@ def _qt_app():
     if app is None:
         app = QCoreApplication([])
     return app
+
+
+@pytest.mark.parametrize("source", ["typed", "voice"])
+def test_echo_os_turn_crosses_core_contract_and_delivers_minimisation(tmp_path, monkeypatch, source):
+    from assistant.conversation import SemanticObject, register_object
+    from assistant.core.contracts import IncomingMessage
+    from assistant.core.local_turns import LocalCoreTurns
+    from assistant.turn_input import TurnInput
+    from prototype_web_ui.controller import EchoUIController
+    from tests.test_automatic_routing_regressions import make_engine
+
+    _qt_app()
+    engine, *_ = make_engine(tmp_path, mode="local")
+    engine._set_response_language("en-GB")
+    register_object(engine._work_session, SemanticObject(
+        id="draft", kind="writing_task", title="Email draft", state="active",
+    ))
+    submitted = []
+    run_turn = LocalCoreTurns.run_turn
+
+    def record_turn(adapter, message):
+        submitted.append(message)
+        return run_turn(adapter, message)
+
+    monkeypatch.setattr(LocalCoreTurns, "run_turn", record_turn)
+    tts = _FakeTTSManager()
+    controller = EchoUIController(
+        engine.respond, voice_available=True, voice_transcriber=_BlockingVoiceTranscriber(),
+        tts_manager=tts, tts_player=lambda *_a, **_k: 0.0, thinking_min_ms=0,
+        get_response_language=lambda: engine.response_language,
+    )
+    replies, events = [], []
+    controller.responseReady.connect(replies.append)
+    controller.uiEvent.connect(lambda value: events.append(json.loads(value)))
+    command = "Ok, minimiza esta tarefa."
+    try:
+        if source == "voice":
+            controller._voice_conversation_active = True
+            capture = TurnInput(command, source="voice", capture_mode="active", capture_id="capture-1",
+                                stt_model="fixture", avg_logprob=-0.2)
+            controller._handle_voice_transcription(capture)
+        else:
+            controller.submitMessage(command)
+        assert _run_until(lambda: replies and (source == "typed" or tts.calls))
+        assert replies == ["Minimised."]
+        assert any(event["type"] == "attention_changed" and event["object_states"]["draft"] == "minimized"
+                   for event in events)
+        assert len(submitted) == 1
+        message = submitted[0]
+        assert isinstance(message, IncomingMessage)
+        assert message.text == command and message.metadata["modality"] == source
+        if source == "voice":
+            assert message.id == capture.message_id
+            assert message.metadata["capture_id"] == "capture-1"
+            assert message.metadata["avg_logprob"] == -0.2
+            assert tts.response_languages == ["en-GB"]
+    finally:
+        _stop_and_drain(controller)
 
 
 def test_stop_and_drain_stops_standby_before_a_pending_wake_finishes() -> None:

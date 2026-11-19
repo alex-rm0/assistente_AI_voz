@@ -12,6 +12,7 @@ from typing import Any
 import shiboken6
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 
+from assistant.core.local_turns import incoming_echo_os_turn
 from assistant.model_warmup import ModelWarmup, find_ollama_provider, unload_ollama_in_background
 from assistant.secret_storage import sanitize_secret_error
 from assistant.response_language import localize
@@ -61,8 +62,13 @@ class EchoRequestWorker(QObject):
         if callable(set_listener):
             set_listener(self.progress.emit)
         try:
-            respond_turn = getattr(owner, "respond_turn", None)
-            response = respond_turn(self.turn_input) if callable(respond_turn) else self.responder(self.message)
+            run_core_turn = getattr(owner, "run_core_turn", None)
+            if callable(run_core_turn):
+                message = incoming_echo_os_turn(self.turn_input, sender_id="local-user")
+                response = run_core_turn(message).text
+            else:
+                respond_turn = getattr(owner, "respond_turn", None)
+                response = respond_turn(self.turn_input) if callable(respond_turn) else self.responder(self.message)
             self.finished.emit(str(response or ""))
         except Exception as exc:
             print("[ECHO ERROR] stage=EchoRequestWorker.run")

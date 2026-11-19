@@ -751,10 +751,7 @@ class AssistantEngine:
         return event.is_set() if event is not None else False
 
     def set_progress_listener(self, listener: Callable[[str], None] | None) -> None:
-        """Register (or clear, with None) a live progress callback for the
-        UI worker thread. Not conversation state -- purely a per-process,
-        in-memory wire between the currently running respond() call and
-        whoever is waiting on it."""
+        """Set or clear the in-process callback for the current worker."""
         self._progress_listener = listener
 
     def _emit_progress(self, event: str) -> None:
@@ -767,10 +764,13 @@ class AssistantEngine:
             pass
 
     def respond(self, user_message: str | TurnInput) -> str:
-        """Accept text or capture-owned metadata, with the same error boundary."""
         return respond_to_turn(self, user_message)
 
     respond_turn = respond
+
+    def run_core_turn(self, message):
+        from assistant.core.local_turns import LocalCoreTurns
+        return LocalCoreTurns(self).run_turn(message)
 
     def _handle_unexpected_error(self, user_message: str, exc: Exception) -> str:
         if isinstance(exc, ProviderConfigurationError):
