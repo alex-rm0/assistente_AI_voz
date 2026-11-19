@@ -55,6 +55,7 @@ from assistant.attention import (
     set_bulk_attention,
 )
 from assistant.interaction_interpreter import (
+    is_deictic_minimize,
     InteractionInterpretation,
     TurnRoutingDecision,
     compare_route as _interpreter_compare_route,
@@ -4068,7 +4069,7 @@ class AssistantEngine:
             focus_id = attention_state.focus_object_id if attention_state is not None else ""
             if intent.action != "show_again" and focus_id:
                 target_ids = [focus_id]
-            elif intent.action == "minimize_object" and contains_any_phrase(normalized, ("esta tarefa",)):
+            elif intent.action == "minimize_object" and is_deictic_minimize(intent.target_phrase):
                 states = attention_state.object_states if attention_state is not None else {}
                 visible = [obj for obj in self._work_session.objects.values()
                            if states.get(obj.id, obj.state) in {_ATTN_ACTIVE, _ATTN_FOCUS, _ATTN_GLANCEABLE}]
@@ -4076,7 +4077,6 @@ class AssistantEngine:
                     target_ids = [visible[0].id]
 
         if not target_ids and intent.action == "show_again":
-            # Let the representation bridge handle bare restore and style commands.
             return None
 
         if self._turn_trace is not None:

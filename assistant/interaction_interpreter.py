@@ -556,6 +556,13 @@ def _representation_intent(raw_message: str, normalized: str) -> RepresentationI
     return RepresentationIntent()
 
 
+def is_deictic_minimize(normalized: str) -> bool:
+    return bool(re.fullmatch(
+        r"(?:ok,? )?(?:minimiz[ae] (?:a|esta|the|this) (?:tarefa|task)|minimizeste tarefa)"
+        r"(?:,? (?:por favor|please))?", normalized,
+    ))
+
+
 def _attention_intent(normalized: str, work_session=None) -> AttentionIntent:
     external = route_fast_command(normalized)
     if external is not None and external.kind in {"tool", "denied"}:
@@ -574,6 +581,7 @@ def _attention_intent(normalized: str, work_session=None) -> AttentionIntent:
     if contains_any_phrase(normalized, _ATTENTION_HIDE_OBJECT_PHRASES):
         return AttentionIntent(present=True, action="hide_object", target_phrase=normalized, confidence=0.8, evidence="hide_object")
     if (contains_any_phrase(normalized, _ATTENTION_MINIMIZE_PHRASES)
+            or is_deictic_minimize(normalized)
             or re.match(r"^minimize (?:a task|a tarefa|the task)\b", normalized)):
         return AttentionIntent(present=True, action="minimize_object", target_phrase=normalized, confidence=0.85, evidence="minimize_object")
     if contains_any_phrase(normalized, _ATTENTION_FOCUS_PHRASES):

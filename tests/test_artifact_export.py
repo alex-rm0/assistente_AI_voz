@@ -8,6 +8,10 @@ from tests.test_automatic_routing_regressions import make_engine
 
 @pytest.mark.parametrize("command,expected_level", [
     ("Ok, minimiza esta tarefa.", "minimized"),
+    ("Minimize a tarefa, por favor.", "minimized"),
+    ("Minimize esta tarefa.", "minimized"),
+    ("Minimize esta task.", "minimized"),
+    ("Minimizește tarefa.", "minimized"),
     ("Minimize a task do email da Joana e da Catarina.", "minimized"),
     ("Minimize a task do email da Joana e da Katarina.", None),
 ])
@@ -24,6 +28,7 @@ def test_minimize_saved_writing_card_requires_a_resolved_target(tmp_path, comman
     trace = engine.get_last_turn_telemetry()
     assert trace["selected_path"] == "ATTENTION_COMMAND"
     assert trace["attention_command_executed"] == bool(expected_level)
+    assert trace["tools_used"] == []
     assert expected_level == (engine._work_session.attention.object_states.get(card.id)
                               if engine._work_session.attention else None)
     assert local.calls == []
