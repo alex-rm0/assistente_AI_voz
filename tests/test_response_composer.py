@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from assistant.conversation import AssistantEngine
 from assistant.long_term_memory import LongTermMemory
 from assistant.memory import ConversationMemory
@@ -38,6 +40,28 @@ class RaisingLLM:
 
 
 # --- Unit tests: ResponseComposer.compose --------------------------------
+
+
+@pytest.mark.parametrize("message,language,generated,expected", [
+    ("Ajuda-me a desligar depois do trabalho.", "en-GB",
+     "I can assist you with shutting down after work. Shall I initiate the shutdown sequence?",
+     "Try a short walk after work to help you unwind."),
+    ("Ajuda-me a desligar depois do trabalho.", "en-GB",
+     "I can set a reminder to turn off your computer after work, if you'd like.",
+     "Try a short walk after work to help you unwind."),
+    ("Preciso de desligar ao fim do dia.", "pt-PT",
+     "Queres que desligue o computador?", "Experimenta dar um passeio curto ao fim do dia para descontrair."),
+    ("Ajuda-me a desligar o computador depois do trabalho.", "en-GB",
+     "Save your work before shutting down the computer.", "Save your work before shutting down the computer."),
+    ("Ajuda-me a desligar depois do trabalho.", "en-GB",
+     "Pottery sounds like a good way to unwind.", "Pottery sounds like a good way to unwind."),
+])
+def test_composer_distinguishes_unwinding_from_computer_shutdown(message, language, generated, expected):
+    llm = FakeLLM(generated)
+    request = ComposerRequest(intent="general_conversation", user_message=message,
+                              response_language=language)
+    assert ResponseComposer(llm).compose(request) == expected
+    assert llm.chat_calls == 1
 
 
 def test_technical_request_returns_technical_text_without_calling_llm() -> None:

@@ -140,6 +140,15 @@ _SERIES_SCREEN = r"\b(?:serie|series|show)\b.*\b(?:ecra|screen)\b"
 
 
 def guard_conversational_claims(reply, message, history, language, background=()):
+    if (re.fullmatch(r"(?:(?:ajuda-me a|preciso de|quero|gostava de) )?desligar "
+                     r"(?:depois do trabalho|ao fim do dia|no fim do dia)[.!?]*", _normal(message).strip())
+            and re.search(r"\b(?:shut[ -]?down|shutting down|"
+                          r"(?:shut|turn|switch|power) (?:down|off)\b.{0,35}\b(?:computer|pc|laptop)|"
+                          r"(?:shut|turn|switch|power)\b.{0,35}\b(?:computer|pc|laptop)\b.{0,8}\b(?:down|off)|"
+                          r"deslig\w* (?:o |este |teu )?(?:computador|pc|portatil))\b", _normal(reply))):
+        return ("Try a short walk after work to help you unwind." if language == "en-GB"
+                else "Experimenta dar um passeio curto ao fim do dia para descontrair.")
+
     users = [m.get("content", "") for m in history[-8:] if m.get("role") == "user"] + [message]
     evidence = [c for text in users for c in _positive(text)]
     weather_evidence = [c for text in users for c in _positive(text, allow_negative=True)]
