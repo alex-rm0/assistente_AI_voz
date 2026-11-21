@@ -1,9 +1,10 @@
 """In-process connection between the Echo OS channel and the current engine."""
 import json
+from threading import Lock
 from typing import Callable, Protocol
 
 from assistant.core.contracts import ContractError, IncomingMessage, PrivacyClass
-from assistant.core.contracts.turns import TurnProgress, TurnResult
+from assistant.core.contracts.turns import TurnProgress, TurnResult, WorkspaceCapacityReport
 from assistant.turn_input import TurnInput
 
 
@@ -64,10 +65,30 @@ class _TurnEngine(Protocol):
 
     def set_progress_listener(self, listener: Callable[[str], None] | None) -> None: ...
 
+    def report_workspace_capacity(self, payload: dict) -> None: ...
+
 
 class LocalCoreTurns:
     def __init__(self, engine: _TurnEngine):
         self._engine = engine
+        self._capacity_lock = Lock()
+        self._pending_capacity: WorkspaceCapacityReport | None = None
+
+    def report_workspace_capacity(self, report: WorkspaceCapacityReport) -> None:
+        with self._capacity_lock:
+            self._pending_capacity = report
+
+    def _apply_pending_capacity(self) -> None:
+        with self._capacity_lock:
+            report = self._pending_capacity
+            self._pending_capacity = None
+        if report is not None:
+            self._engine.report_workspace_capacity({
+                "pressure": report.pressure,
+                "visible_object_count": report.visible_object_count,
+                "major_surface_count": report.major_surface_count,
+                "overflow_risk": report.overflow_risk,
+            })
 
     def cancel_turn(self) -> bool:
         return self._engine.cancel_current_request()
@@ -104,6 +125,7 @@ class LocalCoreTurns:
             )
         except ValueError as exc:
             raise ContractError(str(exc)) from exc
+        self._apply_pending_capacity()
         if on_progress is not None:
             self._engine.set_progress_listener(
                 lambda event: on_progress(TurnProgress(message_id=message.id, event=event))

@@ -99,6 +99,10 @@ def _coerce(tp, value, name, allow_empty):
         if not isinstance(value, bool):
             raise ContractError(f"{name}: expected a boolean")
         return value
+    if tp is int:
+        if type(value) is not int:
+            raise ContractError(f"{name}: expected an integer")
+        return value
     if tp is float:
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise ContractError(f"{name}: expected a finite number")

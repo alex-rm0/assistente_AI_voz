@@ -12,7 +12,7 @@ from typing import Any
 import shiboken6
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 
-from assistant.core.contracts.turns import TurnProgress, TurnResult
+from assistant.core.contracts.turns import TurnProgress, TurnResult, WorkspaceCapacityReport
 from assistant.core.local_turns import LocalCoreTurns, incoming_echo_os_turn
 from assistant.model_warmup import ModelWarmup, find_ollama_provider, unload_ollama_in_background
 from assistant.secret_storage import sanitize_secret_error
@@ -1537,16 +1537,18 @@ class EchoUIController(QObject):
         why no geometry field exists to send one in). Fire-and-forget: no
         response/uiEvent is expected back for this call itself, the signal
         is simply stored for the NEXT turn's policy checks to read."""
-        owner = getattr(self.responder, "__self__", None)
-        handler = getattr(owner, "report_workspace_capacity", None)
-        if not callable(handler):
-            return
         try:
             data = json.loads(str(payload or "{}"))
         except json.JSONDecodeError:
             return
         try:
-            handler(data)
+            if self._core_turns is not None:
+                self._core_turns.report_workspace_capacity(WorkspaceCapacityReport(**data))
+            else:
+                owner = getattr(self.responder, "__self__", None)
+                handler = getattr(owner, "report_workspace_capacity", None)
+                if callable(handler):
+                    handler(data)
         except Exception as exc:
             _debug_ui(f"[Echo UI DEBUG] workspace_capacity_error={exc}")
 

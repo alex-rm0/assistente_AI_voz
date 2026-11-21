@@ -1459,6 +1459,56 @@ def test_report_workspace_capacity_bridge_calls_engine_with_semantic_payload() -
     ]
 
 
+def test_core_applies_workspace_capacity_only_at_turn_start(tmp_path, monkeypatch):
+    from threading import Event
+
+    from prototype_web_ui.controller import EchoUIController
+    from tests.test_automatic_routing_regressions import make_engine
+
+    _qt_app()
+    engine, *_ = make_engine(tmp_path, mode="local")
+    controller = EchoUIController(engine.respond, thinking_min_ms=0)
+    entered, release = Event(), Event()
+    snapshots = []
+    respond = engine._respond_inner
+
+    def blocked_turn(message):
+        snapshots.append(engine._work_session.capacity)
+        if message == "Olá.":
+            entered.set()
+            release.wait(5)
+            snapshots.append(engine._work_session.capacity)
+        return respond(message)
+
+    def report(pressure, count):
+        controller.reportWorkspaceCapacity(json.dumps({
+            "pressure": pressure, "visible_object_count": count,
+            "major_surface_count": 1, "overflow_risk": pressure == "high",
+        }))
+
+    monkeypatch.setattr(engine, "_respond_inner", blocked_turn)
+    try:
+        report("low", 1)
+        controller.submitMessage("Olá.")
+        assert _run_until(entered.is_set)
+        report("medium", 2)
+        report("high", 3)
+        report("low", 1.5)
+        assert engine._work_session.capacity is snapshots[0]
+        release.set()
+        assert _run_until(lambda: not controller._active)
+        assert snapshots[1] is snapshots[0]
+        controller.submitMessage("Bom dia.")
+        assert _run_until(lambda: not controller._active)
+        assert [snapshot.pressure for snapshot in snapshots] == ["low", "low", "high"]
+        assert snapshots[2].visible_object_count == 3
+        assert snapshots[2].overflow_risk
+        assert snapshots[2].revision == snapshots[0].revision + 1
+    finally:
+        release.set()
+        _stop_and_drain(controller)
+
+
 def test_cancel_current_request_is_a_noop_when_no_request_is_active() -> None:
     from prototype_web_ui.controller import EchoUIController
 

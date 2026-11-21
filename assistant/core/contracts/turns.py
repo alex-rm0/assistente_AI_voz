@@ -6,6 +6,22 @@ from assistant.core.contracts._base import Contract, require
 
 
 @dataclass(frozen=True)
+class WorkspaceCapacityReport(Contract):
+    CONTRACT = "WorkspaceCapacityReport"
+
+    pressure: str
+    visible_object_count: int
+    major_surface_count: int
+    overflow_risk: bool
+    contract_version: str | None = None
+
+    def _check(self):
+        require(self.pressure in {"low", "medium", "high"}, "pressure: unsupported level")
+        require(self.visible_object_count >= 0 and self.major_surface_count >= 0,
+                "workspace capacity counts must be non-negative")
+
+
+@dataclass(frozen=True)
 class TurnProgress(Contract):
     CONTRACT = "TurnProgress"
 
