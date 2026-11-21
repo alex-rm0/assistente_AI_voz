@@ -13,7 +13,7 @@ import shiboken6
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 
 from assistant.core.contracts.turns import TurnResult
-from assistant.core.local_turns import incoming_echo_os_turn
+from assistant.core.local_turns import LocalCoreTurns, incoming_echo_os_turn
 from assistant.model_warmup import ModelWarmup, find_ollama_provider, unload_ollama_in_background
 from assistant.secret_storage import sanitize_secret_error
 from assistant.response_language import localize
@@ -50,11 +50,13 @@ class EchoRequestWorker(QObject):
     failed = Signal(str)
     progress = Signal(str)
 
-    def __init__(self, responder: Callable[[str], str], message: str, *, turn_input: TurnInput | None = None) -> None:
+    def __init__(self, responder: Callable[[str], str], message: str, *,
+                 turn_input: TurnInput | None = None, core_turns: LocalCoreTurns | None = None) -> None:
         super().__init__()
         self.responder = responder
         self.message = message
         self.turn_input = turn_input or TurnInput.typed(message)
+        self.core_turns = core_turns
 
     @Slot()
     def run(self) -> None:
@@ -63,10 +65,9 @@ class EchoRequestWorker(QObject):
         if callable(set_listener):
             set_listener(self.progress.emit)
         try:
-            run_core_turn = getattr(owner, "run_core_turn", None)
-            if callable(run_core_turn):
+            if self.core_turns is not None:
                 message = incoming_echo_os_turn(self.turn_input, sender_id="local-user")
-                response = run_core_turn(message)
+                response = self.core_turns.run_turn(message)
             else:
                 respond_turn = getattr(owner, "respond_turn", None)
                 response = respond_turn(self.turn_input) if callable(respond_turn) else self.responder(self.message)
@@ -403,11 +404,13 @@ class EchoUIController(QObject):
     ) -> None:
         super().__init__(parent)
         self.responder = responder
+        self._core_turns = getattr(getattr(responder, "__self__", None), "core_turns", None)
         self.clear_conversation_callback = clear_conversation
         self.get_telemetry_callback = get_telemetry
         self.model_runtime = model_runtime
         self.thinking_min_ms = thinking_min_ms
         self._cleared_during_turn = False
+        self._cancelled_during_turn = False
         self._thread: QThread | None = None
         self._worker: EchoRequestWorker | None = None
         self._voice_thread: QThread | None = None
@@ -597,6 +600,7 @@ class EchoUIController(QObject):
 
         self._active = True
         self._cleared_during_turn = False
+        self._cancelled_during_turn = False
         self._started_at = time.perf_counter()
         self._visual_token += 1
         self._last_progress_event = ""
@@ -615,7 +619,7 @@ class EchoUIController(QObject):
         _debug_ui("[Echo UI] request_started=true")
 
         self._thread = QThread(self)
-        self._worker = EchoRequestWorker(self.responder, message, turn_input=turn)
+        self._worker = EchoRequestWorker(self.responder, message, turn_input=turn, core_turns=self._core_turns)
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run, Qt.ConnectionType.QueuedConnection)
         self._worker.finished.connect(self._handle_response, Qt.ConnectionType.QueuedConnection)
@@ -1439,9 +1443,15 @@ class EchoUIController(QObject):
     @Slot()
     def clearConversation(self) -> None:
         self._cleared_during_turn = self._active
-        if self.clear_conversation_callback is not None:
-            self.clear_conversation_callback()
-        self._emit_pending_ui_events()
+        if self._core_turns is not None:
+            if self._active:
+                self._core_turns.cancel_turn()
+                return
+            self._clear_core_conversation()
+        else:
+            if self.clear_conversation_callback is not None:
+                self.clear_conversation_callback()
+            self._emit_pending_ui_events()
         self.requestFinished.emit()
 
     @Slot()
@@ -1449,8 +1459,9 @@ class EchoUIController(QObject):
         if not self._active:
             return
         owner = getattr(self.responder, "__self__", None)
-        cancel = getattr(owner, "cancel_current_request", None)
+        cancel = self._core_turns.cancel_turn if self._core_turns is not None else getattr(owner, "cancel_current_request", None)
         if callable(cancel):
+            self._cancelled_during_turn = True
             cancel()
             _debug_ui("[Echo UI] cancel_requested=true")
             self.uiEvent.emit(_json_payload({"type": "cancel_requested"}))
@@ -1782,11 +1793,14 @@ class EchoUIController(QObject):
         self._thread_debug("_handle_response")
         _debug_ui("[Echo UI] response_received=true")
         try:
+            if self._discard_cleared_turn():
+                return
             response_text = response.text if isinstance(response, TurnResult) else str(response or "")
             self._emit_response_ready(response_text)
             if isinstance(response, TurnResult):
                 for event in response.to_dict()["ui_events"]:
-                    if not self._cleared_during_turn or event.get("type") == "conversation_cleared":
+                    if (not (self._cleared_during_turn or self._cancelled_during_turn)
+                            or event.get("type") == "conversation_cleared"):
                         self.uiEvent.emit(json.dumps(event, ensure_ascii=False))
             else:
                 self._emit_pending_ui_events()
@@ -1851,6 +1865,8 @@ class EchoUIController(QObject):
         should_rearm = self._voice_conversation_active and self._voice_turn_session_id == self._voice_session_id
         self._log_voice_turn_timing("engine_error")
         try:
+            if self._discard_cleared_turn():
+                return
             _debug_ui(
                 "[Echo UI DEBUG] emitting errorOccurred",
                 repr(error_text),
@@ -1870,6 +1886,14 @@ class EchoUIController(QObject):
         finally:
             self._cleanup_worker()
             self._voice_turn_session_id = None
+
+    def _discard_cleared_turn(self) -> bool:
+        if self._core_turns is None or not self._cleared_during_turn:
+            return False
+        self._emit_state("idle")
+        if self._voice_conversation_active and self._voice_turn_session_id == self._voice_session_id:
+            self._schedule_voice_rearm()
+        return True
 
     @Slot(str)
     def _handle_progress(self, event: str) -> None:
@@ -2200,6 +2224,8 @@ class EchoUIController(QObject):
         self._thread = None
         self._worker = None
         self._active = False
+        if self._cleared_during_turn and self._core_turns is not None:
+            self._clear_core_conversation()
         duration_ms = int((time.perf_counter() - self._started_at) * 1000) if self._started_at else 0
         _debug_ui(f"[Echo UI] request_duration_ms={duration_ms}")
         _lifecycle_trace("REQUEST_FINISHED_EMITTED")
@@ -2233,10 +2259,21 @@ class EchoUIController(QObject):
         except Exception as exc:
             _debug_ui(f"[Echo UI DEBUG] ui_events_error={exc}")
             return
+        self._emit_ui_events(events)
+
+    def _emit_ui_events(self, events: list[str]) -> None:
         for event in events:
             payload = str(event or "")
             _debug_ui(f"[Echo UI DEBUG] emitting uiEvent {payload}")
             self.uiEvent.emit(payload)
+
+    def _clear_core_conversation(self) -> None:
+        try:
+            self._emit_ui_events(self._core_turns.clear_conversation())
+        except Exception as exc:
+            _debug_ui(f"[Echo UI DEBUG] clear_conversation_error={exc}")
+            self.errorOccurred.emit("I couldn't clear the conversation." if self._response_language() == "en-GB"
+                                    else "Não consegui limpar a conversa.")
 
     # The 9 semantic states from the visual-state redesign. "listening" has
     # no emitter yet (no voice-capture state machine exists) -- it's

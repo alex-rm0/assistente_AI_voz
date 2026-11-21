@@ -33,10 +33,21 @@ class _TurnEngine(Protocol):
 
     def consume_ui_events(self) -> list[str]: ...
 
+    def cancel_current_request(self) -> bool: ...
+
+    def clear_conversation(self) -> None: ...
+
 
 class LocalCoreTurns:
     def __init__(self, engine: _TurnEngine):
         self._engine = engine
+
+    def cancel_turn(self) -> bool:
+        return self._engine.cancel_current_request()
+
+    def clear_conversation(self) -> list[str]:
+        self._engine.clear_conversation()
+        return self._engine.consume_ui_events()
 
     def run_turn(self, message: IncomingMessage) -> TurnResult:
         metadata = message.metadata

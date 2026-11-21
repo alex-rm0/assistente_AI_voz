@@ -921,7 +921,7 @@ def test_cancel_current_request_calls_engine_cooperatively_without_terminate() -
     assert ".terminate()" not in controller
     cancel_block = controller[controller.index("def cancelCurrentRequest"):controller.index("def setState")]
     assert 'getattr(self.responder, "__self__", None)' in cancel_block
-    assert 'getattr(owner, "cancel_current_request", None)' in cancel_block
+    assert "self._core_turns.cancel_turn" in cancel_block
     assert "cancel()" in cancel_block
 
 
@@ -1146,6 +1146,67 @@ def test_clear_discards_card_events_from_an_in_flight_core_turn():
         ui_events=({"type": "attention_changed"}, {"type": "conversation_cleared"}),
     ))
     assert list(map(json.loads, events)) == [{"type": "conversation_cleared"}]
+
+
+@pytest.mark.parametrize("operation", ["cancel", "clear"])
+def test_core_turn_control_discards_late_events_and_allows_next_turn(tmp_path, monkeypatch, operation):
+    from threading import Event
+
+    from assistant.conversation import SemanticObject, register_object
+    from prototype_web_ui.controller import EchoUIController
+    from tests.test_automatic_routing_regressions import make_engine
+
+    _qt_app()
+    engine, *_ = make_engine(tmp_path, mode="local")
+    engine._set_response_language("en-GB")
+    entered, release = Event(), Event()
+    clear_calls, replies, events = [], [], []
+    respond = engine._respond_inner
+    clear = engine.clear_conversation
+
+    def blocked_turn(message):
+        response = respond(message)
+        if message == "Olá.":
+            engine._queue_ui_event("attention_changed", {"object_states": {"old": "focus"}})
+            entered.set()
+            release.wait(5)
+        return response
+
+    def record_clear():
+        clear_calls.append(True)
+        clear()
+
+    monkeypatch.setattr(engine, "_respond_inner", blocked_turn)
+    monkeypatch.setattr(engine, "clear_conversation", record_clear)
+    controller = EchoUIController(engine.respond, clear_conversation=engine.clear_conversation, thinking_min_ms=0)
+    controller.responseReady.connect(replies.append)
+    controller.uiEvent.connect(lambda payload: events.append(json.loads(payload)))
+    try:
+        controller.submitMessage("Olá.")
+        assert _run_until(entered.is_set)
+        if operation == "clear":
+            controller.clearConversation()
+            assert clear_calls == []
+        else:
+            controller.cancelCurrentRequest()
+            assert engine.is_cancel_requested()
+        release.set()
+        assert _run_until(lambda: not controller._active)
+        assert not any(event["type"] == "attention_changed" for event in events)
+        assert [event["type"] for event in events].count("conversation_cleared") == (operation == "clear")
+        if operation == "clear":
+            assert replies == []
+        register_object(engine._work_session, SemanticObject(
+            id="new", kind="writing_task", title="Email draft", state="active",
+        ))
+        controller.submitMessage("Minimiza esta tarefa.")
+        assert _run_until(lambda: not controller._active)
+        assert replies[-1] == "Minimised."
+        assert any(event.get("object_states", {}).get("new") == "minimized" for event in events)
+        assert not engine.is_cancel_requested()
+    finally:
+        release.set()
+        _stop_and_drain(controller)
 
 
 @pytest.mark.parametrize("source", ["typed", "voice"])

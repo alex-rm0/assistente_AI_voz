@@ -736,9 +736,8 @@ class AssistantEngine:
             self._cancel_event = threading.Event()
 
     def cancel_current_request(self) -> bool:
-        """Request cooperative cancellation of whatever respond() call is
-        currently active. Returns True if there was an active token to
-        cancel. Safe to call from any thread (e.g. a Qt worker thread)."""
+        """Request cooperative cancellation, returning whether a token was available.
+        Safe to call from another thread."""
         with self._cancel_lock:
             event = self._cancel_event
         if event is None:
@@ -769,9 +768,10 @@ class AssistantEngine:
 
     respond_turn = respond
 
-    def run_core_turn(self, message):
+    @property
+    def core_turns(self):
         from assistant.core.local_turns import LocalCoreTurns
-        return LocalCoreTurns(self).run_turn(message)
+        return LocalCoreTurns(self)
 
     def _handle_unexpected_error(self, user_message: str, exc: Exception) -> str:
         if isinstance(exc, ProviderConfigurationError):
