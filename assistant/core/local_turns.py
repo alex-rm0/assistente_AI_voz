@@ -63,6 +63,8 @@ class _TurnEngine(Protocol):
 
     def clear_conversation(self) -> None: ...
 
+    def close_session(self) -> None: ...
+
     def set_progress_listener(self, listener: Callable[[str], None] | None) -> None: ...
 
     def report_workspace_capacity(self, payload: dict) -> None: ...
@@ -73,6 +75,13 @@ class LocalCoreTurns:
         self._engine = engine
         self._capacity_lock = Lock()
         self._pending_capacity: WorkspaceCapacityReport | None = None
+        self._session_closed = False
+
+    def close_session(self) -> bool:
+        if not self._session_closed:
+            self._engine.close_session()
+            self._session_closed = True
+        return self._session_closed
 
     def report_workspace_capacity(self, report: WorkspaceCapacityReport) -> None:
         with self._capacity_lock:

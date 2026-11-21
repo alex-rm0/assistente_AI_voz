@@ -440,7 +440,8 @@ class EchoUIController(QObject):
         self._shutdown_completed = False
         self._shutdown_started_at: float | None = None
         self._shutdown_on_complete: Callable[[], None] | None = None
-        self._shutdown_session_close: Callable[[], None] | None = None
+        self._shutdown_session_close: Callable[[], bool | None] | None = None
+        self.session_close_succeeded: bool | None = None
         self._shutdown_pending_seen: set[str] = set()
         self._shutdown_deadline_ms = self._SHUTDOWN_DRAIN_DEADLINE_MS
         self._tts_manager_shut_down = False
@@ -576,6 +577,8 @@ class EchoUIController(QObject):
         self._submit_turn(TurnInput.typed(text))
 
     def _submit_turn(self, turn: TurnInput) -> None:
+        if self._shutdown_requested:
+            return
         text = turn.text
         message = (text or "").strip()
         if message != turn.text:
@@ -1596,6 +1599,8 @@ class EchoUIController(QObject):
             # it (the same order the pre-7.6.7 shutdown used).
             self._shutdown_tts_manager()
         if self._thread is not None:
+            if self._core_turns is not None:
+                self._core_turns.cancel_turn()
             self._thread.requestInterruption()
             _log_shutdown(component="request_worker", event="stop_requested")
         self._shutdown_pending_seen = set(self.shutdown_pending_components())
@@ -1637,8 +1642,12 @@ class EchoUIController(QObject):
         session_close (the app's own end-of-session persistence) runs after
         that on the same [SHUTDOWN] timeline, then on_complete fires
         exactly once."""
+        if self._shutdown_completed:
+            if on_complete is not None:
+                on_complete()
+            return
         self._shutdown_on_complete = on_complete
-        self._shutdown_session_close = session_close
+        self._shutdown_session_close = self._core_turns.close_session if self._core_turns is not None else session_close
         self.request_shutdown()
         self._poll_shutdown_drain()
 
@@ -1647,7 +1656,8 @@ class EchoUIController(QObject):
         for component in sorted(self._shutdown_pending_seen - pending):
             _log_shutdown(component=component, event="finished", elapsed_ms=self._shutdown_elapsed_ms())
         self._shutdown_pending_seen = pending
-        if pending and self._shutdown_elapsed_ms() < self._shutdown_deadline_ms:
+        core_turn_pending = self._core_turns is not None and "request_worker" in pending
+        if pending and (core_turn_pending or self._shutdown_elapsed_ms() < self._shutdown_deadline_ms):
             QTimer.singleShot(self._SHUTDOWN_POLL_MS, self._poll_shutdown_drain)
             return
         if pending:
@@ -1664,8 +1674,9 @@ class EchoUIController(QObject):
             # show up as a frozen "Não responde" window.
             _log_shutdown(component="session_close", event="started", elapsed_ms=self._shutdown_elapsed_ms())
             try:
-                session_close()
+                self.session_close_succeeded = session_close() is not False
             except Exception as exc:
+                self.session_close_succeeded = False
                 _debug_ui(f"[Echo UI] shutdown=session_close_failed error={type(exc).__name__}")
             _log_shutdown(component="session_close", event="finished", elapsed_ms=self._shutdown_elapsed_ms())
         self.complete_shutdown()

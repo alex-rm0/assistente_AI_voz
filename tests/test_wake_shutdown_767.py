@@ -388,6 +388,57 @@ def test_shutdown_async_twice_is_safe() -> None:
     assert controller.is_shutdown_complete() is True
 
 
+def test_core_closes_session_once_after_request_drains(tmp_path, monkeypatch) -> None:
+    from assistant.memory import ConversationMemory
+    from assistant.session_manager import SessionManager
+    from prototype_web_ui.controller import EchoUIController
+    from tests.test_automatic_routing_regressions import make_engine
+
+    _qt_app()
+    engine, *_ = make_engine(tmp_path, mode="local")
+    data = tmp_path / "data"
+    engine.session_manager = SessionManager(data)
+    entered, release = threading.Event(), threading.Event()
+    respond = engine._respond_inner
+    close = engine.close_session
+    closed, completed = [], []
+
+    def blocked_turn(message):
+        response = respond(message)
+        entered.set()
+        release.wait(5)
+        return response
+
+    def record_close():
+        closed.append(controller.shutdown_pending_components())
+        close()
+
+    monkeypatch.setattr(engine, "_respond_inner", blocked_turn)
+    monkeypatch.setattr(engine, "close_session", record_close)
+    controller = EchoUIController(engine.respond, thinking_min_ms=0)
+    controller._shutdown_deadline_ms = 0
+    try:
+        controller.submitMessage("Olá.")
+        assert _run_until(entered.is_set)
+        controller.shutdown_async(lambda: completed.append(True))
+        assert engine.is_cancel_requested()
+        assert closed == [] and completed == []
+        release.set()
+        assert _run_until(lambda: bool(completed))
+        assert closed == [[]]
+        assert controller.session_close_succeeded is True
+        assert _close(controller)["drained"] is True
+        assert closed == [[]]
+        controller.submitMessage("Este pedido não deve começar.")
+        assert not controller.has_active_request()
+        assert SessionManager(data).latest_summary() is not None
+        assert ConversationMemory(data, "history.json").load()[-2]["content"] == "Olá."
+    finally:
+        release.set()
+        _run_until(lambda: not controller.has_active_request())
+        controller.shutdown()
+
+
 def test_no_new_listening_after_shutdown_requested() -> None:
     transcriber = _StandbyTranscriber(mode="capture")
     controller = _controller(transcriber)

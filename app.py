@@ -350,7 +350,6 @@ def main() -> int:
             responder=engine.respond,
             title=app_name,
             clear_conversation=engine.clear_conversation,
-            on_close=engine.close_session,
             get_telemetry=engine.get_last_turn_telemetry,
             model_runtime=model_runtime,
             voice_available=voice_runtime_enabled,
