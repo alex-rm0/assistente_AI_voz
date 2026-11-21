@@ -1,14 +1,39 @@
 """In-process connection between the Echo OS channel and the current engine."""
 import json
-from typing import Protocol
+from typing import Callable, Protocol
 
 from assistant.core.contracts import ContractError, IncomingMessage, PrivacyClass
-from assistant.core.contracts.turns import TurnResult
+from assistant.core.contracts.turns import TurnProgress, TurnResult
 from assistant.turn_input import TurnInput
 
 
 _STRING_METADATA = ("session_id", "capture_id", "capture_mode", "stt_model")
 _ACOUSTIC_METADATA = ("avg_logprob", "no_speech_probability", "compression_ratio")
+_UI_TELEMETRY_FIELDS = (
+    "selected_path", "response_source", "configured_model_mode", "configured_model_mode_source",
+    "execution_path", "execution_provider", "execution_model", "model", "provider",
+    "model_routing_mode", "model_routing_mode_source", "model_routing_provider", "model_routing_model",
+    "model_routing_reason_code", "model_routing_paid_call", "model_routing_fallback_reason",
+    "llm_calls", "input_tokens", "output_tokens", "estimated_cost_usd", "provider_error_type",
+    "configuration_error", "semantic_extraction_calls", "semantic_extraction_status",
+    "semantic_candidates_before_validation", "semantic_candidates_after_validation",
+    "semantic_extraction_failure_reason", "semantic_extraction_batches", "semantic_extraction_latency_ms",
+    "semantic_extraction_sources_used", "request_cancelled",
+)
+
+
+def _ui_telemetry(telemetry: dict) -> dict:
+    summary = {key: telemetry[key] for key in _UI_TELEMETRY_FIELDS if key in telemetry}
+    summary["llm_call_details"] = [
+        {"component": call.get("component")} for call in telemetry.get("llm_call_details") or ()
+        if isinstance(call, dict)
+    ]
+    summary["llm_call_sources"] = list(telemetry.get("llm_call_sources") or ())
+    summary["llm_call_tokens"] = [
+        {"latency_ms": call.get("latency_ms")} for call in telemetry.get("llm_call_tokens") or ()
+        if isinstance(call, dict)
+    ]
+    return summary
 
 
 def incoming_echo_os_turn(turn: TurnInput, *, sender_id: str) -> IncomingMessage:
@@ -37,6 +62,8 @@ class _TurnEngine(Protocol):
 
     def clear_conversation(self) -> None: ...
 
+    def set_progress_listener(self, listener: Callable[[str], None] | None) -> None: ...
+
 
 class LocalCoreTurns:
     def __init__(self, engine: _TurnEngine):
@@ -49,7 +76,7 @@ class LocalCoreTurns:
         self._engine.clear_conversation()
         return self._engine.consume_ui_events()
 
-    def run_turn(self, message: IncomingMessage) -> TurnResult:
+    def run_turn(self, message: IncomingMessage, *, on_progress: Callable[[TurnProgress], None] | None = None) -> TurnResult:
         metadata = message.metadata
         if message.source_channel != "echo_os" or message.privacy_class is not PrivacyClass.PERSONAL:
             raise ContractError("Only PERSONAL Echo OS messages can use this adapter")
@@ -77,8 +104,17 @@ class LocalCoreTurns:
             )
         except ValueError as exc:
             raise ContractError(str(exc)) from exc
-        text = self._engine.respond(turn)
+        if on_progress is not None:
+            self._engine.set_progress_listener(
+                lambda event: on_progress(TurnProgress(message_id=message.id, event=event))
+            )
+        try:
+            text = self._engine.respond(turn)
+        finally:
+            if on_progress is not None:
+                self._engine.set_progress_listener(None)
         telemetry = self._engine.get_last_turn_telemetry()
         return TurnResult(message_id=message.id, text=text, response_language=self._engine.response_language,
                           selected_path=telemetry["selected_path"],
-                          ui_events=tuple(map(json.loads, self._engine.consume_ui_events())))
+                          ui_events=tuple(map(json.loads, self._engine.consume_ui_events())),
+                          telemetry=_ui_telemetry(telemetry))

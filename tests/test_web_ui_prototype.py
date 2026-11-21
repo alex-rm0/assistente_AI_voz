@@ -928,7 +928,7 @@ def test_cancel_current_request_calls_engine_cooperatively_without_terminate() -
 def test_worker_wires_and_clears_progress_listener_around_responder_call() -> None:
     controller = (PROTOTYPE / "controller.py").read_text(encoding="utf-8")
 
-    assert "progress = Signal(str)" in controller
+    assert "progress = Signal(object)" in controller
     run_block = controller[controller.index("def run(self) -> None:"):controller.index("class EchoUIController")]
     assert 'getattr(self.responder, "__self__", None)' in run_block
     assert 'getattr(owner, "set_progress_listener", None)' in run_block
@@ -1209,6 +1209,73 @@ def test_core_turn_control_discards_late_events_and_allows_next_turn(tmp_path, m
         _stop_and_drain(controller)
 
 
+def test_core_rewrite_progress_and_telemetry_are_scoped_to_the_turn(tmp_path, monkeypatch):
+    from threading import Event
+
+    from prototype_web_ui.controller import EchoUIController
+    from tests.test_automatic_routing_regressions import REAL_EMAIL_SUMMARY, _VALID_FORMAL_REWRITE, make_engine
+
+    class Runtime:
+        def request_started_payload(self):
+            return {"state": "request_started"}
+
+        def current_payload(self, *, state):
+            return {"state": state}
+
+        def telemetry_payload(self, telemetry, *, state):
+            return {"state": state, "selected_path": telemetry["selected_path"],
+                    "request_cancelled": telemetry.get("request_cancelled", False)}
+
+    _qt_app()
+    engine, _, provider, _ = make_engine(tmp_path, mode="local", ollama_replies=[_VALID_FORMAL_REWRITE])
+    (engine.workspace_path / "email_resumo_novo.txt").write_text(REAL_EMAIL_SUMMARY, encoding="utf-8")
+    engine.respond("lê o ficheiro email_resumo_novo e diz exatamente o que lá está escrito")
+    started, release = Event(), Event()
+    chat = provider.chat
+
+    def blocked_chat(*args, **kwargs):
+        started.set()
+        release.wait(5)
+        return chat(*args, **kwargs)
+
+    monkeypatch.setattr(provider, "chat", blocked_chat)
+    legacy_reads, events, telemetry = [], [], []
+    controller = EchoUIController(
+        engine.respond, model_runtime=Runtime(),
+        get_telemetry=lambda: legacy_reads.append(True) or engine.get_last_turn_telemetry(),
+        thinking_min_ms=0,
+    )
+    controller.uiEvent.connect(lambda item: events.append(json.loads(item)["type"]))
+    controller.telemetryUpdated.connect(lambda item: telemetry.append(json.loads(item)))
+    try:
+        controller.submitMessage("Torna-o mais formal, mas não guardes ainda.")
+        assert _run_until(lambda: started.is_set() and "rewrite_attempt_started" in events)
+        cancelled_id = controller._worker.turn_input.message_id
+        controller.cancelCurrentRequest()
+        release.set()
+        assert _run_until(lambda: not controller._active)
+        assert "rewrite_cancelled" in events
+        assert telemetry[-1]["request_cancelled"] is True
+        assert engine._progress_listener is None
+        assert not legacy_reads
+
+        from assistant.core.contracts.turns import TurnProgress
+
+        events.clear()
+        controller.submitMessage("Olá.")
+        assert json.loads(controller.getModelTelemetry()) == {"state": "current"}
+        controller._handle_progress(TurnProgress(message_id=cancelled_id, event="rewrite_attempt_started"))
+        assert _run_until(lambda: not controller._active)
+        assert telemetry[-1]["selected_path"] == "SOCIAL_PATH"
+        assert telemetry[-1]["request_cancelled"] is False
+        assert events == []
+        assert engine._progress_listener is None
+        assert not legacy_reads
+    finally:
+        release.set()
+        _stop_and_drain(controller)
+
+
 @pytest.mark.parametrize("source", ["typed", "voice"])
 @pytest.mark.parametrize("resume", [False, True])
 def test_echo_os_turn_crosses_core_contract_and_delivers_card_events(tmp_path, monkeypatch, source, resume):
@@ -1234,9 +1301,11 @@ def test_echo_os_turn_crosses_core_contract_and_delivers_card_events(tmp_path, m
     completed = []
     run_turn = LocalCoreTurns.run_turn
 
-    def record_turn(adapter, message):
+    def record_turn(adapter, message, **kwargs):
         submitted.append(message)
-        result = run_turn(adapter, message)
+        result = run_turn(adapter, message, **kwargs)
+        assert "user_message" not in result.telemetry
+        assert "final_response" not in result.telemetry
         completed.append(TurnResult.from_json(result.to_json()))
         return result
 

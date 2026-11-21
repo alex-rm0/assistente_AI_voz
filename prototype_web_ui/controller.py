@@ -12,7 +12,7 @@ from typing import Any
 import shiboken6
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 
-from assistant.core.contracts.turns import TurnResult
+from assistant.core.contracts.turns import TurnProgress, TurnResult
 from assistant.core.local_turns import LocalCoreTurns, incoming_echo_os_turn
 from assistant.model_warmup import ModelWarmup, find_ollama_provider, unload_ollama_in_background
 from assistant.secret_storage import sanitize_secret_error
@@ -48,7 +48,7 @@ class _WakeRecognizerPrewarmThread(QThread):
 class EchoRequestWorker(QObject):
     finished = Signal(object)
     failed = Signal(str)
-    progress = Signal(str)
+    progress = Signal(object)
 
     def __init__(self, responder: Callable[[str], str], message: str, *,
                  turn_input: TurnInput | None = None, core_turns: LocalCoreTurns | None = None) -> None:
@@ -61,13 +61,13 @@ class EchoRequestWorker(QObject):
     @Slot()
     def run(self) -> None:
         owner = getattr(self.responder, "__self__", None)
-        set_listener = getattr(owner, "set_progress_listener", None)
+        set_listener = getattr(owner, "set_progress_listener", None) if self.core_turns is None else None
         if callable(set_listener):
             set_listener(self.progress.emit)
         try:
             if self.core_turns is not None:
                 message = incoming_echo_os_turn(self.turn_input, sender_id="local-user")
-                response = self.core_turns.run_turn(message)
+                response = self.core_turns.run_turn(message, on_progress=self.progress.emit)
             else:
                 respond_turn = getattr(owner, "respond_turn", None)
                 response = respond_turn(self.turn_input) if callable(respond_turn) else self.responder(self.message)
@@ -407,6 +407,7 @@ class EchoUIController(QObject):
         self._core_turns = getattr(getattr(responder, "__self__", None), "core_turns", None)
         self.clear_conversation_callback = clear_conversation
         self.get_telemetry_callback = get_telemetry
+        self._turn_telemetry = None
         self.model_runtime = model_runtime
         self.thinking_min_ms = thinking_min_ms
         self._cleared_during_turn = False
@@ -603,6 +604,7 @@ class EchoUIController(QObject):
         self._cancelled_during_turn = False
         self._started_at = time.perf_counter()
         self._visual_token += 1
+        self._turn_telemetry = None
         self._last_progress_event = ""
         # Phase 7.4 (section 13): capture the CURRENT voice session only
         # when the turn actually starts while conversation mode is active --
@@ -1443,6 +1445,7 @@ class EchoUIController(QObject):
     @Slot()
     def clearConversation(self) -> None:
         self._cleared_during_turn = self._active
+        self._turn_telemetry = None
         if self._core_turns is not None:
             if self._active:
                 self._core_turns.cancel_turn()
@@ -1796,9 +1799,12 @@ class EchoUIController(QObject):
             if self._discard_cleared_turn():
                 return
             response_text = response.text if isinstance(response, TurnResult) else str(response or "")
+            result = response.to_dict() if isinstance(response, TurnResult) else None
+            if result is not None:
+                self._turn_telemetry = result["telemetry"]
             self._emit_response_ready(response_text)
-            if isinstance(response, TurnResult):
-                for event in response.to_dict()["ui_events"]:
+            if result is not None:
+                for event in result["ui_events"]:
                     if (not (self._cleared_during_turn or self._cancelled_during_turn)
                             or event.get("type") == "conversation_cleared"):
                         self.uiEvent.emit(json.dumps(event, ensure_ascii=False))
@@ -1895,9 +1901,15 @@ class EchoUIController(QObject):
             self._schedule_voice_rearm()
         return True
 
-    @Slot(str)
-    def _handle_progress(self, event: str) -> None:
+    @Slot(object)
+    def _handle_progress(self, event: str | TurnProgress) -> None:
         self._thread_debug("_handle_progress")
+        if isinstance(event, TurnProgress):
+            if self._worker is None or event.message_id != self._worker.turn_input.message_id or self._cleared_during_turn:
+                return
+            if self._cancelled_during_turn and event.event != "rewrite_cancelled":
+                return
+            event = event.event
         _debug_ui(f"[Echo UI] progress_event={event}")
         self._last_progress_event = str(event or "")
         self.uiEvent.emit(_json_payload({"type": str(event or "")}))
@@ -2320,7 +2332,9 @@ class EchoUIController(QObject):
         if state == "request_started":
             payload = self.model_runtime.request_started_payload()
         else:
-            telemetry = self.get_telemetry_callback() if self.get_telemetry_callback is not None else None
+            telemetry = self._turn_telemetry
+            if self._core_turns is None and self.get_telemetry_callback is not None:
+                telemetry = self.get_telemetry_callback()
             if telemetry:
                 payload = self.model_runtime.telemetry_payload(telemetry, state=state)
             else:
