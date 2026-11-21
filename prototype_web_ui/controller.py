@@ -12,6 +12,7 @@ from typing import Any
 import shiboken6
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 
+from assistant.core.contracts.turns import TurnResult
 from assistant.core.local_turns import incoming_echo_os_turn
 from assistant.model_warmup import ModelWarmup, find_ollama_provider, unload_ollama_in_background
 from assistant.secret_storage import sanitize_secret_error
@@ -45,7 +46,7 @@ class _WakeRecognizerPrewarmThread(QThread):
 
 
 class EchoRequestWorker(QObject):
-    finished = Signal(str)
+    finished = Signal(object)
     failed = Signal(str)
     progress = Signal(str)
 
@@ -65,11 +66,11 @@ class EchoRequestWorker(QObject):
             run_core_turn = getattr(owner, "run_core_turn", None)
             if callable(run_core_turn):
                 message = incoming_echo_os_turn(self.turn_input, sender_id="local-user")
-                response = run_core_turn(message).text
+                response = run_core_turn(message)
             else:
                 respond_turn = getattr(owner, "respond_turn", None)
                 response = respond_turn(self.turn_input) if callable(respond_turn) else self.responder(self.message)
-            self.finished.emit(str(response or ""))
+            self.finished.emit(response if isinstance(response, TurnResult) else str(response or ""))
         except Exception as exc:
             print("[ECHO ERROR] stage=EchoRequestWorker.run")
             print("[ECHO ERROR] type=", type(exc).__name__)
@@ -406,6 +407,7 @@ class EchoUIController(QObject):
         self.get_telemetry_callback = get_telemetry
         self.model_runtime = model_runtime
         self.thinking_min_ms = thinking_min_ms
+        self._cleared_during_turn = False
         self._thread: QThread | None = None
         self._worker: EchoRequestWorker | None = None
         self._voice_thread: QThread | None = None
@@ -594,6 +596,7 @@ class EchoUIController(QObject):
             self.cancelVoiceInput()
 
         self._active = True
+        self._cleared_during_turn = False
         self._started_at = time.perf_counter()
         self._visual_token += 1
         self._last_progress_event = ""
@@ -1435,6 +1438,7 @@ class EchoUIController(QObject):
 
     @Slot()
     def clearConversation(self) -> None:
+        self._cleared_during_turn = self._active
         if self.clear_conversation_callback is not None:
             self.clear_conversation_callback()
         self._emit_pending_ui_events()
@@ -1773,14 +1777,19 @@ class EchoUIController(QObject):
         self._wake_prewarm_thread = None
         self._log_wake_prewarm("reference_cleared")
 
-    @Slot(str)
-    def _handle_response(self, response: str) -> None:
+    @Slot(object)
+    def _handle_response(self, response: str | TurnResult) -> None:
         self._thread_debug("_handle_response")
         _debug_ui("[Echo UI] response_received=true")
         try:
-            response_text = str(response or "")
+            response_text = response.text if isinstance(response, TurnResult) else str(response or "")
             self._emit_response_ready(response_text)
-            self._emit_pending_ui_events()
+            if isinstance(response, TurnResult):
+                for event in response.to_dict()["ui_events"]:
+                    if not self._cleared_during_turn or event.get("type") == "conversation_cleared":
+                        self.uiEvent.emit(json.dumps(event, ensure_ascii=False))
+            else:
+                self._emit_pending_ui_events()
             self._emit_runtime_telemetry("response_ready")
             last_progress_event = self._last_progress_event
             self._last_progress_event = ""

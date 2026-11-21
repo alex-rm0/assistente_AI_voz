@@ -885,7 +885,6 @@ def test_controller_keeps_visual_minimum_durations() -> None:
     controller = (PROTOTYPE / "controller.py").read_text(encoding="utf-8")
 
     assert "thinking_min_ms: int = 300" in controller
-    assert "response_text = str(response or \"\")" in controller
     assert "def _emit_response_ready" in controller
     assert "self.responseReady.emit(response_text)" in controller
     assert "delay_ms = max(0, self.thinking_min_ms - elapsed_ms)" in controller
@@ -902,7 +901,7 @@ def test_worker_results_are_queued_back_to_controller_thread() -> None:
     assert "self._worker.failed.connect(self._handle_error, Qt.ConnectionType.QueuedConnection)" in controller
     assert "self._worker.finished.connect(self._cleanup_worker)" not in controller
     assert "self._worker.failed.connect(self._cleanup_worker)" not in controller
-    assert "@Slot(str)\n    def _handle_response" in controller
+    assert "@Slot(object)\n    def _handle_response" in controller
     assert "@Slot(str)\n    def _handle_error" in controller
     assert "[Echo UI THREAD]" in controller
 
@@ -1121,10 +1120,41 @@ def _qt_app():
     return app
 
 
+def test_core_turn_result_accepts_version_without_ui_events():
+    from assistant.core.contracts.turns import TurnResult
+
+    result = TurnResult.from_dict({
+        "contract": "TurnResult", "contract_version": "1.0", "message_id": "turn-1",
+        "text": "Hi.", "response_language": "en-GB", "selected_path": "SOCIAL_PATH",
+    })
+    assert result.ui_events == ()
+
+
+def test_clear_discards_card_events_from_an_in_flight_core_turn():
+    from assistant.core.contracts.turns import TurnResult
+    from prototype_web_ui.controller import EchoUIController
+
+    _qt_app()
+    controller = EchoUIController(lambda message: message, thinking_min_ms=0)
+    events = []
+    controller.uiEvent.connect(events.append)
+    controller._active = True
+    controller.clearConversation()
+    controller._handle_response(TurnResult(
+        message_id="turn-1", text="Minimised.", response_language="en-GB",
+        selected_path="ATTENTION_COMMAND",
+        ui_events=({"type": "attention_changed"}, {"type": "conversation_cleared"}),
+    ))
+    assert list(map(json.loads, events)) == [{"type": "conversation_cleared"}]
+
+
 @pytest.mark.parametrize("source", ["typed", "voice"])
-def test_echo_os_turn_crosses_core_contract_and_delivers_minimisation(tmp_path, monkeypatch, source):
+@pytest.mark.parametrize("resume", [False, True])
+def test_echo_os_turn_crosses_core_contract_and_delivers_card_events(tmp_path, monkeypatch, source, resume):
+    from assistant.attention import MINIMIZED, set_attention
     from assistant.conversation import SemanticObject, register_object
     from assistant.core.contracts import IncomingMessage
+    from assistant.core.contracts.turns import TurnResult
     from assistant.core.local_turns import LocalCoreTurns
     from assistant.turn_input import TurnInput
     from prototype_web_ui.controller import EchoUIController
@@ -1134,14 +1164,20 @@ def test_echo_os_turn_crosses_core_contract_and_delivers_minimisation(tmp_path, 
     engine, *_ = make_engine(tmp_path, mode="local")
     engine._set_response_language("en-GB")
     register_object(engine._work_session, SemanticObject(
-        id="draft", kind="writing_task", title="Email draft", state="active",
+        id="draft", kind="writing_task", title="Email to Joana", state="active",
+        payload={"task_type": "compose_email", "recipient": "Joana"},
     ))
+    if resume:
+        set_attention(engine._work_session, "draft", MINIMIZED)
     submitted = []
+    completed = []
     run_turn = LocalCoreTurns.run_turn
 
     def record_turn(adapter, message):
         submitted.append(message)
-        return run_turn(adapter, message)
+        result = run_turn(adapter, message)
+        completed.append(TurnResult.from_json(result.to_json()))
+        return result
 
     monkeypatch.setattr(LocalCoreTurns, "run_turn", record_turn)
     tts = _FakeTTSManager()
@@ -1153,7 +1189,7 @@ def test_echo_os_turn_crosses_core_contract_and_delivers_minimisation(tmp_path, 
     replies, events = [], []
     controller.responseReady.connect(replies.append)
     controller.uiEvent.connect(lambda value: events.append(json.loads(value)))
-    command = "Ok, minimiza esta tarefa."
+    command = "Quero que voltes à tarefa do email para a Joana." if resume else "Ok, minimiza esta tarefa."
     try:
         if source == "voice":
             controller._voice_conversation_active = True
@@ -1163,9 +1199,12 @@ def test_echo_os_turn_crosses_core_contract_and_delivers_minimisation(tmp_path, 
         else:
             controller.submitMessage(command)
         assert _run_until(lambda: replies and (source == "typed" or tts.calls))
-        assert replies == ["Minimised."]
-        assert any(event["type"] == "attention_changed" and event["object_states"]["draft"] == "minimized"
+        assert replies[0].startswith("The email draft is still here." if resume else "Minimised.")
+        expected_level = "focus" if resume else MINIMIZED
+        assert any(event["type"] == "attention_changed" and event["object_states"]["draft"] == expected_level
                    for event in events)
+        assert events == completed[0].to_dict()["ui_events"]
+        assert engine.consume_ui_events() == []
         assert len(submitted) == 1
         message = submitted[0]
         assert isinstance(message, IncomingMessage)

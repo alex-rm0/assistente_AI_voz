@@ -1,4 +1,5 @@
 """In-process connection between the Echo OS channel and the current engine."""
+import json
 from typing import Protocol
 
 from assistant.core.contracts import ContractError, IncomingMessage, PrivacyClass
@@ -29,6 +30,8 @@ class _TurnEngine(Protocol):
     def respond(self, user_message: TurnInput) -> str: ...
 
     def get_last_turn_telemetry(self) -> dict: ...
+
+    def consume_ui_events(self) -> list[str]: ...
 
 
 class LocalCoreTurns:
@@ -66,4 +69,5 @@ class LocalCoreTurns:
         text = self._engine.respond(turn)
         telemetry = self._engine.get_last_turn_telemetry()
         return TurnResult(message_id=message.id, text=text, response_language=self._engine.response_language,
-                          selected_path=telemetry["selected_path"])
+                          selected_path=telemetry["selected_path"],
+                          ui_events=tuple(map(json.loads, self._engine.consume_ui_events())))

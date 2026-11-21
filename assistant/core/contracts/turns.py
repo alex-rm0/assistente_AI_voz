@@ -1,5 +1,6 @@
 """One completed synchronous turn at the Echo OS boundary."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any, Mapping
 
 from assistant.core.contracts._base import Contract, require
 
@@ -7,6 +8,7 @@ from assistant.core.contracts._base import Contract, require
 @dataclass(frozen=True)
 class TurnResult(Contract):
     CONTRACT = "TurnResult"
+    VERSION = "1.1"
     _ALLOW_EMPTY = frozenset({"text"})
 
     message_id: str
@@ -14,6 +16,7 @@ class TurnResult(Contract):
     response_language: str
     selected_path: str
     contract_version: str | None = None
+    ui_events: tuple[Mapping[str, Any], ...] = field(default=(), hash=False)
 
     def _check(self):
         require(self.response_language in {"en-GB", "pt-PT"}, "response_language: unsupported language")
