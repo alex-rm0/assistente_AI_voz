@@ -104,7 +104,7 @@ def default_probes(*, llm=None, tts_manager=None, get_transcriber=None, get_resp
 
 _GREETING = r"(?:ola|viva|hello|hi|hey|bom dia|boa tarde|boa noite|good morning|good afternoon|good evening|morning|afternoon|evening)"
 _WELLBEING = (
-    r"(?:como (?:e que )?(?:estas|esta|vais|vai)(?: hoje)?|tudo bem(?: contigo)?|estas bem|esta tudo bem(?: contigo)?"
+    r"(?:como (?:e que )?(?:estas|estais|esta|vais|vai)(?: hoje)?|tudo bem(?: contigo)?|estas bem|esta tudo bem(?: contigo)?"
     r"|how are you(?: doing)?(?: today)?|how(?:'s| is) it going|all good|are you (?:ok|okay|well|alright)|everything (?:ok|okay|alright|in order))"
 )
 _QUESTION = re.compile(rf"^(?:{_GREETING} )?(?:echo )?(?:{_GREETING} )?(?:echo )?{_WELLBEING}(?: echo)?$")

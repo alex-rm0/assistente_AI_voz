@@ -66,3 +66,9 @@ def test_formal_greeting_takes_social_fast_path(tmp_path: Path, message: str) ->
 @pytest.mark.parametrize("message", NOT_SOCIAL)
 def test_questions_about_something_are_not_social(message: str) -> None:
     assert not is_pure_social_turn(message)
+
+def test_transcribed_greeting_uses_varied_social_replies(tmp_path):
+    engine = _engine(tmp_path)
+    answers = [engine.respond("Bom dia, como estais?") for _ in range(4)]
+    assert len(set(answers)) > 1
+    assert all("resposta inventada" not in answer for answer in answers)
