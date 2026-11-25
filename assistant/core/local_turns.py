@@ -116,6 +116,9 @@ class LocalCoreTurns:
     def cancel_turn(self) -> bool:
         return self._engine.cancel_current_request()
 
+    def get_response_language(self) -> str:
+        return self._engine.response_language
+
     def clear_conversation(self) -> list[str]:
         self._engine.clear_conversation()
         return self._engine.consume_ui_events()

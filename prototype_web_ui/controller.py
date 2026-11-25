@@ -50,7 +50,7 @@ class EchoRequestWorker(QObject):
     failed = Signal(str)
     progress = Signal(object)
 
-    def __init__(self, responder: Callable[[str], str], message: str, *,
+    def __init__(self, responder: Callable[[str], str] | None, message: str, *,
                  turn_input: TurnInput | None = None, core_turns: LocalCoreTurns | None = None) -> None:
         super().__init__()
         self.responder = responder
@@ -388,9 +388,10 @@ class EchoUIController(QObject):
 
     def __init__(
         self,
-        responder: Callable[[str], str],
+        responder: Callable[[str], str] | None = None,
         parent: QObject | None = None,
         *,
+        core_turns: LocalCoreTurns | None = None,
         clear_conversation: Callable[[], None] | None = None,
         get_telemetry: Callable[[], dict | None] | None = None,
         model_runtime: Any | None = None,
@@ -404,7 +405,10 @@ class EchoUIController(QObject):
     ) -> None:
         super().__init__(parent)
         self.responder = responder
-        self._core_turns = getattr(getattr(responder, "__self__", None), "core_turns", None)
+        self._core_turns = (core_turns if core_turns is not None
+                            else getattr(getattr(responder, "__self__", None), "core_turns", None))
+        if self._core_turns is None and responder is None:
+            raise TypeError("EchoUIController requires a Core or a responder")
         self.clear_conversation_callback = clear_conversation
         self.get_telemetry_callback = get_telemetry
         self._turn_telemetry = None
@@ -1433,6 +1437,8 @@ class EchoUIController(QObject):
             self._emit_state("idle")
 
     def _response_language(self) -> str:
+        if self._core_turns is not None:
+            return self._core_turns.get_response_language()
         if callable(self.get_response_language_callback):
             try:
                 return str(self.get_response_language_callback() or "")

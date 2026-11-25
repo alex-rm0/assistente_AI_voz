@@ -10,6 +10,7 @@ from PySide6.QtWebEngineCore import QWebEnginePage
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication
 
+from assistant.core.local_turns import LocalCoreTurns
 from prototype_web_ui.controller import EchoUIController
 from assistant.voice_input import VoiceTranscriber
 
@@ -35,8 +36,9 @@ class EchoOSWindow(QWebEngineView):
 
     def __init__(
         self,
-        responder: Callable[[str], str],
+        responder: Callable[[str], str] | None = None,
         *,
+        core_turns: LocalCoreTurns | None = None,
         title: str = "Echo",
         clear_conversation: Callable[[], None] | None = None,
         on_close: Callable[[], None] | None = None,
@@ -99,6 +101,7 @@ class EchoOSWindow(QWebEngineView):
         self.controller = EchoUIController(
             responder,
             self,
+            core_turns=core_turns,
             clear_conversation=clear_conversation,
             get_telemetry=get_telemetry,
             model_runtime=model_runtime,

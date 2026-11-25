@@ -347,10 +347,8 @@ def main() -> int:
         from prototype_web_ui.window import EchoOSWindow
 
         window = EchoOSWindow(
-            responder=engine.respond,
+            core_turns=engine.core_turns,
             title=app_name,
-            clear_conversation=engine.clear_conversation,
-            get_telemetry=engine.get_last_turn_telemetry,
             model_runtime=model_runtime,
             voice_available=voice_runtime_enabled,
             voice_model=voice_config.get("model", "base"),
@@ -367,7 +365,6 @@ def main() -> int:
             voice_ready_delay_ms=voice_ready_delay_ms,
             voice_missing_dependencies=voice_missing,
             tts_manager=tts_manager,
-            get_response_language=lambda: engine.response_language,
         )
         # "How are you?" is answered from these measurements (assistant/system_health.py).
         engine.system_health = SystemHealth(default_probes(

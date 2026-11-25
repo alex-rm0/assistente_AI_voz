@@ -1263,7 +1263,7 @@ def test_core_rewrite_progress_and_telemetry_are_scoped_to_the_turn(tmp_path, mo
 
         events.clear()
         controller.submitMessage("Olá.")
-        assert json.loads(controller.getModelTelemetry()) == {"state": "current"}
+        assert json.loads(controller.getModelTelemetry()) == {"state": "current", "response_language": "pt-PT"}
         controller._handle_progress(TurnProgress(message_id=cancelled_id, event="rewrite_attempt_started"))
         assert _run_until(lambda: not controller._active)
         assert telemetry[-1]["selected_path"] == "SOCIAL_PATH"
@@ -1822,6 +1822,38 @@ class _FakeTTSManager:
 
     def stop(self) -> None:
         self.stopped = True
+
+
+def test_explicit_core_supplies_language_for_text_and_tts(tmp_path):
+    from prototype_web_ui.controller import EchoUIController
+    from tests.test_automatic_routing_regressions import make_engine
+
+    _qt_app()
+    engine, *_ = make_engine(tmp_path, mode="local")
+    engine._set_response_language("en-GB")
+    tts = _FakeTTSManager()
+    replies = []
+    controller = EchoUIController(
+        core_turns=engine.core_turns, tts_manager=tts,
+        tts_player=lambda *_args, **_kwargs: 0.0, thinking_min_ms=0,
+    )
+    controller.responseReady.connect(replies.append)
+    try:
+        for command, expected, language in (
+            ("Bom dia.", "Good morning.", "en-GB"),
+            ("Responde em português.", "Claro. Vou responder em português.", "pt-PT"),
+        ):
+            controller.submitMessage(command)
+            assert _run_until(lambda: not controller.has_active_request())
+            assert replies[-1] == expected
+            controller.speakText(replies[-1])
+            assert _run_until(lambda: bool(tts.calls) and controller._tts_worker is None)
+            assert tts.calls[-1] == expected
+            assert tts.response_languages[-1] == language
+        assert tts.response_languages == ["en-GB", "pt-PT"]
+    finally:
+        _stop_and_drain(controller)
+        controller.shutdown()
 
 
 def test_echo_os_tts_speaks_current_response_manually_off_ui_thread() -> None:
