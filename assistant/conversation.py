@@ -27,13 +27,6 @@ from assistant.writing_corrections import try_recipient_correction, extract_cont
 from assistant.writing_continuity import canonical_email_question as _compose_email_question, canonical_email_turn, email_content_fragment, is_email_resume_request, try_written_email_reference, writing_workflow_question as _writing_workflow_question
 from assistant.writing_requests import incomplete_writing_request, recover_email_request
 from assistant.writing_presentation import clean_new_email_subject, remove_unsolicited_greeting, is_writing_language_feedback as _is_writing_language_feedback
-from assistant.addressable_content import (
-    build_addressable_content,
-    detect_content_operation,
-    present_content,
-    resolve_content_target,
-    source_url_for_target,
-)
 from assistant.briefing import get_last_active_project, summarize_yesterday
 from assistant.cognition.context_builder import ContextBuilder
 from assistant.cognition.executive_function import CognitiveStrategy, ExecutiveFunction
@@ -43,7 +36,13 @@ from assistant.cognition.reflection_engine import ReflectionEngine
 from assistant.context_manager import ActiveContext, ContextManager
 from assistant.delegation import DelegationManager, DelegationTarget
 from assistant.fast_router import load_quick_sites, route_fast_command
-from assistant.tool_orchestration import try_fast_route, try_system_state_tool_query
+from assistant.tool_orchestration import (
+    try_content_operation,
+    try_fast_route,
+    try_open_research_source,
+    try_research_request,
+    try_system_state_tool_query,
+)
 from assistant.interaction_primitives import workspace_command_actions as _primitive_workspace_command_actions
 from assistant.attention import (
     ACTIVE as _ATTN_ACTIVE,
@@ -99,16 +98,7 @@ from assistant.task_intelligence import (
     task_option_titles,
     update_task_knowledge,
 )
-from assistant.task_research import (
-    build_research_request,
-    exclude_research_source,
-    is_task_research_intent,
-    OllamaSemanticExtractor,
-    research_sources_response,
-    resolve_research_source,
-    run_task_research,
-    SemanticExtractor,
-)
+from assistant.task_research import OllamaSemanticExtractor, SemanticExtractor
 from assistant.memory_recall import (
     build_memory_retrieval,
     build_task_retrieval,
@@ -2192,389 +2182,18 @@ class AssistantEngine:
         )
 
     def _try_research_request(self, user_message: str) -> str | None:
-        query = _extract_research_query(user_message)
-        followup = False
-        if not query and self._active_operation_type == "research" and self._active_operation_ttl > 0:
-            if _is_research_followup(user_message):
-                query = self._active_operation_topic
-                followup = True
+        return try_research_request(self, user_message, _extract_research_query, _is_research_followup, _debug_print)
 
-        task = self._active_task_context
-        if task is not None and task.status not in ("completed", "cancelled"):
-            excluded_sources = exclude_research_source(self._work_session, task, user_message)
-            if excluded_sources:
-                self._update_task_artifact_ui(task)
-                if self._turn_trace is not None:
-                    self._turn_trace["research_source_excluded"] = True
-                    self._turn_trace["research_task_id"] = task.id
-                    self._turn_trace["research_result_count"] = 0
-                    self._turn_trace["response_grounded"] = True
-                    self._turn_trace["grounding_sources"] = ["TASK_KNOWLEDGE"]
-                return "Certo. Vou deixar essa fonte fora do raciocínio atual, sem apagar o histórico."
-
-            source_response = research_sources_response(self._work_session, task, user_message)
-            if source_response:
-                if self._turn_trace is not None:
-                    self._turn_trace["research_sources_requested"] = True
-                    self._turn_trace["research_task_id"] = task.id
-                    self._turn_trace["response_grounded"] = True
-                    self._turn_trace["grounding_sources"] = ["TASK_KNOWLEDGE", "WEB_SOURCE"]
-                return source_response
-
-            if not query and is_task_research_intent(user_message):
-                query = user_message.strip(" .!?")
-
-        if not query:
-            return None
-
-        operation_id = self._active_operation_id if followup and self._active_operation_id else f"research-{int(time.time() * 1000)}"
-        self._active_operation_type = "research"
-        self._active_operation_topic = query
-        self._active_operation_id = operation_id
-        self._active_operation_ttl = 3
-        self._last_fast_tools_used = ()
-        _debug_print("ECHO_DEBUG_UI", "research_request_detected=True")
-        _debug_print("ECHO_DEBUG_UI", f"research_followup_detected={followup}")
-        _debug_print("ECHO_DEBUG_UI", f"research_topic={query}")
-        self._queue_ui_event("research_started", {"operation_id": operation_id, "topic": query})
-
-        research_tool = self.tools.get("web_search") or self.tools.get("research_web")
-        if task is not None and task.status not in ("completed", "cancelled"):
-            task_research_tool = self.tools.get("task_web_search") or research_tool
-            request = build_research_request(self._work_session, task, user_message, request_id=operation_id)
-            if request.clarification:
-                self._active_operation_type = ""
-                self._active_operation_topic = ""
-                self._active_operation_id = ""
-                self._active_operation_ttl = 0
-                if self._turn_trace is not None:
-                    self._turn_trace["research_task_id"] = task.id
-                    self._turn_trace["research_needs_clarification"] = True
-                    self._turn_trace["research_plan"] = request.plan_text
-                    self._turn_trace["research_tool_called"] = False
-                    self._turn_trace["response_grounded"] = True
-                    self._turn_trace["grounding_sources"] = ["TASK_KNOWLEDGE"]
-                self._queue_ui_event(
-                    "research_completed",
-                    {"operation_id": operation_id, "topic": query, "status": "needs_clarification"},
-                )
-                return request.clarification
-            if task_research_tool is None:
-                _debug_print("ECHO_DEBUG_UI", "research_tool_available=False")
-                _debug_print("ECHO_DEBUG_UI", "research_tool_called=False")
-                self._active_operation_type = ""
-                self._active_operation_topic = ""
-                self._active_operation_id = ""
-                self._active_operation_ttl = 0
-                if self._turn_trace is not None:
-                    self._turn_trace["research_task_id"] = task.id
-                    self._turn_trace["research_plan"] = request.plan_text
-                    self._turn_trace["research_tool_available"] = False
-                    self._turn_trace["research_tool_called"] = False
-                    self._turn_trace["response_grounded"] = False
-                    self._turn_trace["grounding_sources"] = ["TASK_KNOWLEDGE"]
-                self._queue_ui_event(
-                    "research_unavailable",
-                    {
-                        "operation_id": operation_id,
-                        "topic": query,
-                        "status": "unavailable",
-                        "message": "Ainda não tenho uma ferramenta de pesquisa ligada.",
-                        "summary": request.plan_text,
-                        "results": [],
-                    },
-                )
-                self._queue_ui_event(
-                    "research_completed",
-                    {"operation_id": operation_id, "topic": query, "status": "unavailable"},
-                )
-                return request.plan_text + " Ainda não tenho uma ferramenta de pesquisa ligada."
-
-            run = run_task_research(
-                self._work_session,
-                task,
-                request,
-                task_research_tool,
-                semantic_extractor=self.semantic_extractor,
-            )
-            self._last_fast_tools_used = (task_research_tool.name,)
-            if self._turn_trace is not None:
-                self._turn_trace["semantic_extraction_calls"] = run.semantic_extraction_calls
-                self._turn_trace["semantic_extraction_status"] = run.semantic_extraction_status
-                self._turn_trace["semantic_candidates_before_validation"] = run.semantic_candidates_before_validation
-                self._turn_trace["semantic_candidates_after_validation"] = run.semantic_candidates_after_validation
-                self._turn_trace["semantic_extraction_failure_reason"] = run.semantic_extraction_failure_reason
-                self._turn_trace["semantic_extraction_batches"] = run.semantic_extraction_batches
-                self._turn_trace["semantic_extraction_latency_ms"] = run.semantic_extraction_latency_ms
-                self._turn_trace["semantic_extraction_input_chars"] = run.semantic_extraction_input_chars
-                self._turn_trace["semantic_extraction_sources_used"] = run.semantic_extraction_sources_used
-            self._update_task_artifact_ui(task)
-            _debug_print("ECHO_DEBUG_UI", "research_tool_available=True")
-            _debug_print("ECHO_DEBUG_UI", "research_tool_called=True")
-            _debug_print("ECHO_DEBUG_UI", f"research_result_count={len(run.ingested_entries)}")
-            _debug_print("ECHO_DEBUG_UI", f"research_sources={[entry.source.reference for entry in run.ingested_entries]}")
-            _debug_print("ECHO_DEBUG_UI", f"research_grounded={bool(run.ingested_entries)}")
-            self._queue_ui_event(
-                "research_results_ready",
-                {
-                    "operation_id": operation_id,
-                    "topic": query,
-                    "task_id": task.id,
-                    "status": run.request.status,
-                    "summary": run.summary,
-                    "plan": run.request.plan_text,
-                    "results": run.raw_results,
-                    "sources": [
-                        {
-                            "title": str(entry.metadata.get("source_title") or entry.source.reference),
-                            "url": entry.source.reference,
-                            "subject": entry.subject,
-                            "predicate": entry.predicate,
-                            "value": entry.value,
-                        }
-                        for entry in run.ingested_entries
-                    ],
-                },
-            )
-            self._queue_ui_event(
-                "research_completed",
-                {"operation_id": operation_id, "topic": query, "task_id": task.id, "status": run.request.status},
-            )
-            self._active_operation_type = ""
-            self._active_operation_topic = ""
-            self._active_operation_id = ""
-            self._active_operation_ttl = 0
-            if self._turn_trace is not None:
-                providers = _research_providers_from_results(run.raw_results)
-                fallback_reasons = _research_fallback_reasons_from_results(run.raw_results)
-                self._turn_trace["research_task_id"] = task.id
-                self._turn_trace["research_request_id"] = request.id
-                self._turn_trace["research_plan"] = request.plan_text
-                self._turn_trace["research_query_plan"] = list(request.query_plan)
-                self._turn_trace["research_provider"] = providers[0] if providers else ""
-                self._turn_trace["research_providers"] = providers
-                self._turn_trace["research_fallback_reason"] = fallback_reasons[0] if fallback_reasons else ""
-                self._turn_trace["research_tool_available"] = True
-                self._turn_trace["research_tool_called"] = True
-                self._turn_trace["research_result_count"] = len(run.ingested_entries)
-                self._turn_trace["research_status"] = run.request.status
-                self._turn_trace["response_grounded"] = bool(run.ingested_entries)
-                self._turn_trace["grounding_sources"] = ["TASK_KNOWLEDGE", "WEB_SOURCE"]
-            return run.request.plan_text + " " + run.summary
-
-        if research_tool is None:
-            _debug_print("ECHO_DEBUG_UI", "research_tool_available=False")
-            _debug_print("ECHO_DEBUG_UI", "research_tool_called=False")
-            _debug_print("ECHO_DEBUG_UI", "research_result_count=0")
-            _debug_print("ECHO_DEBUG_UI", "research_sources=[]")
-            _debug_print("ECHO_DEBUG_UI", "research_grounded=False")
-            _debug_print("ECHO_DEBUG_UI", "research_failure_reason=tool_unavailable")
-            self._active_operation_type = ""
-            self._active_operation_topic = ""
-            self._active_operation_id = ""
-            self._active_operation_ttl = 0
-            self._queue_ui_event(
-                "research_unavailable",
-                {
-                    "operation_id": operation_id,
-                    "topic": query,
-                    "status": "unavailable",
-                    "message": "Ainda não tenho uma ferramenta de pesquisa ligada.",
-                    "summary": "Ainda não tenho uma ferramenta de pesquisa ligada.",
-                    "results": [],
-                },
-            )
-            self._queue_ui_event(
-                "research_completed",
-                {"operation_id": operation_id, "topic": query, "status": "unavailable"},
-            )
-            return "Ainda não tenho uma ferramenta de pesquisa ligada."
-
-        result = research_tool.run({"query": query})
-        self._last_fast_tools_used = (research_tool.name,)
-        _debug_print("ECHO_DEBUG_UI", "research_tool_available=True")
-        _debug_print("ECHO_DEBUG_UI", "research_tool_called=True")
-        _debug_print("ECHO_DEBUG_UI", "research_result_count=1")
-        _debug_print("ECHO_DEBUG_UI", f"research_sources={[research_tool.name]}")
-        _debug_print("ECHO_DEBUG_UI", "research_grounded=True")
-        self._queue_ui_event(
-            "research_results_ready",
-            {
-                "operation_id": operation_id,
-                "topic": query,
-                "status": "completed",
-                "summary": result,
-                "results": [
-                    {
-                        "title": "Resultado da pesquisa",
-                        "snippet": result,
-                        "source": research_tool.name,
-                        "kind": "web_result",
-                    }
-                ],
-            },
-        )
-        self._queue_ui_event(
-            "research_completed",
-            {"operation_id": operation_id, "topic": query, "status": "completed"},
-        )
-        self._active_operation_type = ""
-        self._active_operation_topic = ""
-        self._active_operation_id = ""
-        self._active_operation_ttl = 0
-        return result
 
     def _try_content_operation(self, user_message: str) -> str | None:
         if _asks_to_read_file(_normalize_text(user_message)) and re.search(r"\.(?:txt|md|pdf|docx)\b", user_message, re.I):
             return None
-        task = self._active_task_context
-        if task is None or task.status in ("completed", "cancelled"):
-            return None
-        content_focus = self._work_session.content_focus
-        previous_target_id = str(content_focus.get("target_id") or "")
-        operation = detect_content_operation(user_message, has_previous_target=bool(previous_target_id))
-        if operation is None:
-            return None
+        return try_content_operation(self, user_message)
 
-        targets = build_addressable_content(self._work_session, task)
-        resolved = resolve_content_target(
-            targets,
-            operation,
-            user_message,
-            previous_target_id=previous_target_id,
-        )
-        if resolved.ambiguous:
-            labels = [candidate.title for candidate in resolved.candidates if candidate.title]
-            if self._turn_trace is not None:
-                self._turn_trace["content_operation_detected"] = True
-                self._turn_trace["content_operation"] = operation.kind
-                self._turn_trace["content_target_resolution"] = "ambiguous"
-                self._turn_trace["content_candidate_count"] = len(labels)
-                self._turn_trace["response_grounded"] = True
-                self._turn_trace["grounding_sources"] = ["WORK_SESSION"]
-            if labels:
-                return "Tenho mais do que uma hipótese. Estás a falar de " + " ou ".join(labels[:3]) + "?"
-            return "Tenho mais do que uma hipótese. Diz-me qual queres que use."
-        if resolved.target is None:
-            if self._turn_trace is not None:
-                self._turn_trace["content_operation_detected"] = True
-                self._turn_trace["content_operation"] = operation.kind
-                self._turn_trace["content_target_resolution"] = resolved.reason
-                self._turn_trace["content_target_type"] = operation.target_type
-                self._turn_trace["response_grounded"] = True
-                self._turn_trace["grounding_sources"] = ["WORK_SESSION"]
-            if operation.target_type == "source" and operation.target_hint:
-                display_hint = _display_source_hint(user_message, operation.target_hint)
-                return f"Não tenho uma fonte da {display_hint} nesta pesquisa."
-            return None
-
-        target = resolved.target
-        if operation.kind == "open":
-            url = source_url_for_target(target)
-            if not url:
-                return "Consigo identificar o conteúdo, mas não tenho um URL seguro para abrir."
-            if self.tools.get("open_url") is None:
-                return "Tenho a fonte, mas a ferramenta de abrir URL não está disponível."
-            result = self.agent.ask_tool_confirmation(
-                tool_name="open_url",
-                arguments={"url": url},
-                reason="abrir fonte de pesquisa confirmada",
-                context=self._fast_agent_context(),
-            )
-            self._remember_tools_used(result.tools_used)
-            self._last_fast_tools_used = result.tools_used
-            self._record_agent_debug_trace(result.debug_trace)
-            content_focus.update(
-                {
-                    "target_id": target.id,
-                    "target_type": target.type,
-                    "task_id": target.task_id,
-                    "operation": operation.kind,
-                }
-            )
-            if self._turn_trace is not None:
-                self._turn_trace["content_operation_detected"] = True
-                self._turn_trace["content_operation"] = operation.kind
-                self._turn_trace["content_target_id"] = target.id
-                self._turn_trace["content_target_type"] = target.type
-                self._turn_trace["content_target_resolution"] = resolved.reason
-                self._turn_trace["research_source_open_requested"] = True
-                self._turn_trace["research_source_id"] = target.id
-                self._turn_trace["research_source_url"] = url
-                self._turn_trace["research_task_id"] = task.id
-                self._turn_trace["response_grounded"] = True
-                self._turn_trace["grounding_sources"] = ["TASK_KNOWLEDGE", "WEB_SOURCE"]
-            return result.response
-
-        presented = present_content(self._work_session, task, target, operation)
-        if presented.ui_event:
-            event = presented.ui_event
-            self._queue_ui_event(str(event.get("type") or "content_presented"), dict(event.get("payload") or {}))
-        content_focus.update(
-            {
-                "target_id": presented.continuation_token or target.id,
-                "target_type": target.type,
-                "task_id": target.task_id,
-                "operation": operation.kind,
-            }
-        )
-        if self._turn_trace is not None:
-            self._turn_trace["content_operation_detected"] = True
-            self._turn_trace["content_operation"] = operation.kind
-            self._turn_trace["content_target_id"] = target.id
-            self._turn_trace["content_target_type"] = target.type
-            self._turn_trace["content_target_resolution"] = resolved.reason
-            self._turn_trace["content_presentation_mode"] = presented.presentation_mode
-            self._turn_trace["response_grounded"] = True
-            self._turn_trace["grounding_sources"] = list(presented.provenance or ("TASK_KNOWLEDGE",))
-            if target.type in {"source", "source_list", "research_synthesis"}:
-                self._turn_trace["research_sources_requested"] = target.type == "source_list"
-                self._turn_trace["research_task_id"] = task.id
-        return presented.text
 
     def _try_open_research_source(self, user_message: str, task) -> str | None:
-        normalized = _normalize_text(user_message)
-        if not contains_any_phrase(
-            normalized,
-            (
-                "abre essa fonte",
-                "abrir essa fonte",
-                "abre esta fonte",
-                "abrir esta fonte",
-                "abre a fonte",
-                "abrir a fonte",
-                "abre esse artigo",
-                "abrir esse artigo",
-                "abre o artigo",
-                "abrir o artigo",
-                "abre o link",
-                "abrir o link",
-            ),
-        ):
-            return None
-        source = resolve_research_source(self._work_session, task, user_message)
-        url = str((source or {}).get("url") or "")
-        if not url:
-            return "Tenho a referência da pesquisa, mas não encontro um URL seguro para abrir."
-        if self.tools.get("open_url") is None:
-            return "Tenho a fonte, mas a ferramenta de abrir URL não está disponível."
-        result = self.agent.ask_tool_confirmation(
-            tool_name="open_url",
-            arguments={"url": url},
-            reason="abrir fonte de pesquisa confirmada",
-            context=self._fast_agent_context(),
-        )
-        self._remember_tools_used(result.tools_used)
-        self._last_fast_tools_used = result.tools_used
-        self._record_agent_debug_trace(result.debug_trace)
-        if self._turn_trace is not None:
-            self._turn_trace["research_source_open_requested"] = True
-            self._turn_trace["research_source_id"] = str(source.get("id") or "")
-            self._turn_trace["research_source_url"] = url
-            self._turn_trace["research_task_id"] = task.id
-            self._turn_trace["response_grounded"] = True
-            self._turn_trace["grounding_sources"] = ["TASK_KNOWLEDGE", "WEB_SOURCE"]
-        return result.response
+        return try_open_research_source(self, user_message, task, _normalize_text(user_message))
+
 
     def _try_system_context_status(self, user_message: str) -> str | None:
         text = _normalize_text(user_message).strip(" .,!?:;")
@@ -12787,43 +12406,6 @@ def _extract_research_query(message: str) -> str:
             query = candidate[start:end].strip(" .,!?:;\"'")
             return query
     return ""
-
-
-def _research_providers_from_results(results: list[dict[str, Any]]) -> list[str]:
-    providers: list[str] = []
-    seen: set[str] = set()
-    for result in results:
-        provider = str(result.get("provider") or "").strip()
-        if provider and provider not in seen:
-            providers.append(provider)
-            seen.add(provider)
-    return providers
-
-
-def _research_fallback_reasons_from_results(results: list[dict[str, Any]]) -> list[str]:
-    reasons: list[str] = []
-    seen: set[str] = set()
-    for result in results:
-        reason = str(result.get("fallback_reason") or "").strip()
-        if reason and reason not in seen:
-            reasons.append(reason)
-            seen.add(reason)
-    return reasons
-
-
-def _display_source_hint(message: str, fallback: str) -> str:
-    patterns = (
-        r"\bfonte\s+d[ao]\s+(.+)$",
-        r"\bartigo\s+d[ao]\s+(.+)$",
-        r"\blink\s+d[ao]\s+(.+)$",
-    )
-    for pattern in patterns:
-        match = re.search(pattern, message.strip(), flags=re.IGNORECASE)
-        if match:
-            value = match.group(1).strip(" .!?")
-            if value:
-                return value
-    return fallback
 
 
 def _debug_print(env_name: str, message: str) -> None:
