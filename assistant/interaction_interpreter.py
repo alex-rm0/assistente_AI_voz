@@ -558,7 +558,7 @@ def _representation_intent(raw_message: str, normalized: str) -> RepresentationI
 
 def is_deictic_minimize(normalized: str) -> bool:
     return bool(re.fullmatch(
-        r"(?:ok,? )?(?:minimiz[ae] (?:a|esta|the|this) (?:tarefa|task)|minimizeste tarefa)"
+        r"(?:(?:ok,?|agora|quero que) )?(?:minimiz[ae] (?:a|esta|the|this) (?:tarefa|task)|minimizeste tarefa)"
         r"(?:,? (?:por favor|please))?", normalized,
     ))
 

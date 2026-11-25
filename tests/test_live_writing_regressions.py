@@ -398,3 +398,13 @@ def test_automatic_export_name_is_a_safe_local_text_filename(tmp_path, title):
     assert filename.endswith(".txt") and len(filename) < 100
     assert "/" not in filename and "\\" not in filename and ":" not in filename
     assert filename.split(".")[0].upper() != "CON"
+
+@pytest.mark.parametrize("message", ["Agora minimiza esta tarefa.", "Quero que minimize a tarefa."])
+def test_spoken_minimize_targets_the_visible_email(tmp_path, message):
+    engine, _ = english_engine(tmp_path, [
+        "Subject: Meeting\n\nDear Francisca and Karina,\n\nCan you attend this week at 21:30?\n\nAlexandre"
+    ])
+    artifact = collected_email(engine)
+    engine.respond("Escreve o rascunho.")
+    engine.respond(message)
+    assert engine._work_session.attention.object_states[artifact] == "minimized"
