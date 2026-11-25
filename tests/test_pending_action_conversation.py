@@ -98,6 +98,51 @@ def make_engine(tmp_path: Path, llm: ToolChoosingLLM | None = None):
     return engine, engine.llm, memory, runner
 
 
+def test_desktop_confirmation_runs_only_once_and_refusal_runs_nothing(tmp_path: Path) -> None:
+    engine, _, _, runner = make_engine(tmp_path)
+
+    engine.respond("abre o google")
+    assert engine.agent.has_pending_confirmation()
+    assert runner.opened_urls == []
+
+    engine.respond("Sim.")
+    assert not engine.agent.has_pending_confirmation()
+    assert len(runner.opened_urls) == 1
+    engine.respond("Sim.")
+    assert len(runner.opened_urls) == 1
+
+    engine.respond("abre o google")
+    assert engine.agent.has_pending_confirmation()
+    engine.respond("Não.")
+    assert not engine.agent.has_pending_confirmation()
+    engine.respond("Sim.")
+    assert len(runner.opened_urls) == 1
+
+
+def test_confirmation_cannot_authorize_a_replacement_action(tmp_path: Path, monkeypatch) -> None:
+    import assistant.pending_actions as pending_module
+
+    engine, _, _, runner = make_engine(tmp_path)
+    engine.respond("abre o google")
+    interpret = pending_module.interpret_pending_action_response
+
+    def replace_before_decision(message, pending):
+        decision = interpret(message, pending)
+        engine.agent._ask_desktop_action_confirmation(
+            "open_url", {"url": "https://example.com/"}, "second request", [],
+        )
+        return decision
+
+    monkeypatch.setattr(pending_module, "interpret_pending_action_response", replace_before_decision)
+    engine.respond("Sim.")
+
+    assert runner.opened_urls == []
+    assert engine.agent.has_pending_confirmation()
+    monkeypatch.setattr(pending_module, "interpret_pending_action_response", interpret)
+    engine.respond("Sim.")
+    assert runner.opened_urls == ["https://example.com/"]
+
+
 def test_full_sentence_refusal_cancels_pending_action_without_llm(tmp_path: Path) -> None:
     engine, llm, memory, runner = make_engine(tmp_path)
 
