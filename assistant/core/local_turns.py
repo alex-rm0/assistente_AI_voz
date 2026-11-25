@@ -5,6 +5,7 @@ from typing import Callable, Protocol
 
 from assistant.core.contracts import ContractError, IncomingMessage, PrivacyClass
 from assistant.core.contracts.turns import TurnProgress, TurnResult, WorkspaceCapacityReport
+from assistant.model_warmup import ModelWarmup, unload_ollama_in_background
 from assistant.turn_input import TurnInput
 
 
@@ -52,6 +53,7 @@ def incoming_echo_os_turn(turn: TurnInput, *, sender_id: str) -> IncomingMessage
 
 class _TurnEngine(Protocol):
     response_language: str
+    llm: object
 
     def respond(self, user_message: TurnInput) -> str: ...
 
@@ -76,6 +78,18 @@ class LocalCoreTurns:
         self._capacity_lock = Lock()
         self._pending_capacity: WorkspaceCapacityReport | None = None
         self._session_closed = False
+        self._conversation_warmup: ModelWarmup | None = None
+
+    def warm_conversation_model(self) -> None:
+        if self._conversation_warmup is None:
+            self._conversation_warmup = ModelWarmup(llm=self._engine.llm)
+        self._conversation_warmup.start_ollama()
+
+    def release_conversation_model(self) -> None:
+        warmup = self._conversation_warmup
+        if warmup is not None and not warmup.cancelled:
+            warmup.cancel()
+            unload_ollama_in_background(warmup.provider)
 
     def close_session(self) -> bool:
         if not self._session_closed:

@@ -389,44 +389,65 @@ def test_shutdown_async_twice_is_safe() -> None:
 
 
 def test_core_closes_session_once_after_request_drains(tmp_path, monkeypatch) -> None:
+    from assistant import model_warmup
     from assistant.memory import ConversationMemory
+    from assistant.model_provider import OllamaProvider
     from assistant.session_manager import SessionManager
     from prototype_web_ui.controller import EchoUIController
     from tests.test_automatic_routing_regressions import make_engine
 
     _qt_app()
     engine, *_ = make_engine(tmp_path, mode="local")
+    engine.llm.providers["ollama"] = OllamaProvider(model="fixture")
     data = tmp_path / "data"
     engine.session_manager = SessionManager(data)
     entered, release = threading.Event(), threading.Event()
+    warming, finish_warming, unloaded = threading.Event(), threading.Event(), threading.Event()
     respond = engine._respond_inner
     close = engine.close_session
     closed, completed = [], []
+    steps = []
+
+    def model_request(provider, *, keep_alive=None, timeout=None):
+        if keep_alive == 0:
+            steps.append("unload")
+            unloaded.set()
+        else:
+            warming.set()
+            finish_warming.wait(5)
 
     def blocked_turn(message):
         response = respond(message)
         entered.set()
         release.wait(5)
+        steps.append("turn")
         return response
 
     def record_close():
         closed.append(controller.shutdown_pending_components())
         close()
+        steps.append("session")
 
+    monkeypatch.setattr(model_warmup, "warm_ollama", model_request)
     monkeypatch.setattr(engine, "_respond_inner", blocked_turn)
     monkeypatch.setattr(engine, "close_session", record_close)
     controller = EchoUIController(engine.respond, thinking_min_ms=0)
     controller._shutdown_deadline_ms = 0
     try:
+        assert _run_until(warming.is_set)
+        finish_warming.set()
         controller.submitMessage("Olá.")
         assert _run_until(entered.is_set)
         controller.shutdown_async(lambda: completed.append(True))
         assert engine.is_cancel_requested()
         assert closed == [] and completed == []
+        assert not unloaded.wait(0.1)
         release.set()
         assert _run_until(lambda: bool(completed))
         assert closed == [[]]
         assert controller.session_close_succeeded is True
+        assert _run_until(unloaded.is_set)
+        assert steps == ["turn", "session", "unload"]
         assert _close(controller)["drained"] is True
         assert closed == [[]]
         controller.submitMessage("Este pedido não deve começar.")
@@ -434,6 +455,7 @@ def test_core_closes_session_once_after_request_drains(tmp_path, monkeypatch) ->
         assert SessionManager(data).latest_summary() is not None
         assert ConversationMemory(data, "history.json").load()[-2]["content"] == "Olá."
     finally:
+        finish_warming.set()
         release.set()
         _run_until(lambda: not controller.has_active_request())
         controller.shutdown()

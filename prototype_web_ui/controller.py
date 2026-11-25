@@ -14,7 +14,7 @@ from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 
 from assistant.core.contracts.turns import TurnProgress, TurnResult, WorkspaceCapacityReport
 from assistant.core.local_turns import LocalCoreTurns, incoming_echo_os_turn
-from assistant.model_warmup import ModelWarmup, find_ollama_provider, unload_ollama_in_background
+from assistant.model_warmup import ModelWarmup, unload_ollama_in_background
 from assistant.secret_storage import sanitize_secret_error
 from assistant.response_language import localize
 from assistant.tts import TTSError, play_audio_file
@@ -539,12 +539,15 @@ class EchoUIController(QObject):
         # R2 (assistant/model_warmup.py): Ollama is an external process that
         # does not compete with the UI, so it warms right away (also for
         # typed chats); the GPU STT warms on the same timer as Pocket.
-        engine = getattr(self.responder, "__self__", None)
-        self._model_warmup = ModelWarmup(transcriber=self.voice_transcriber, llm=getattr(engine, "llm", None))
+        legacy_owner = getattr(self.responder, "__self__", None) if self._core_turns is None else None
+        self._model_warmup = ModelWarmup(transcriber=self.voice_transcriber, llm=getattr(legacy_owner, "llm", None))
         self._tts_startup_prewarm_timer.timeout.connect(self._prewarm_models)
         # Started directly (a plain background thread, no Qt timer that could
         # fire after this controller's C++ object is gone).
-        self._model_warmup.start_ollama()
+        if self._core_turns is not None:
+            self._core_turns.warm_conversation_model()
+        else:
+            self._model_warmup.start_ollama()
 
     _TTS_STARTUP_PREWARM_DELAY_MS = 3000
 
@@ -556,14 +559,6 @@ class EchoUIController(QObject):
             return
         self._model_warmup.start_ollama()
         self._model_warmup.start_stt()
-
-    def _release_local_models(self) -> None:
-        # App close, never waiting: stop a warm-up in flight and ask Ollama
-        # to unload the model the chats keep loaded (keep_alive=-1).
-        if self._model_warmup is not None:
-            self._model_warmup.cancel()
-        engine = getattr(self.responder, "__self__", None)
-        unload_ollama_in_background(find_ollama_provider(getattr(engine, "llm", None)))
 
     def notify_ui_ready(self) -> None:
         if self._ui_ready_received or self._shutdown_requested:
@@ -1575,7 +1570,9 @@ class EchoUIController(QObject):
         self._tts_startup_prewarm_timer.stop()
         self._shutdown_started_at = time.perf_counter()
         _log_shutdown(event="started")
-        self._release_local_models()
+        self._model_warmup.cancel()
+        if self._core_turns is None:
+            unload_ollama_in_background(self._model_warmup.provider)
         self._stop_voice_conversation(reason="app_shutdown")
         self._stop_voice_standby(reason="app_shutdown")
         # A Whisper model load can't be cancelled mid-way; this only blocks
@@ -1746,6 +1743,8 @@ class EchoUIController(QObject):
     def complete_shutdown(self) -> None:
         if self._shutdown_completed:
             return
+        if self._core_turns is not None and (self._thread is None or not self._thread.isRunning()):
+            self._core_turns.release_conversation_model()
         self._shutdown_completed = True
         _log_shutdown(event="completed", total_ms=self._shutdown_elapsed_ms())
 
