@@ -6,6 +6,7 @@ count); the summary is still persisted in session_manager.sqlite.
 """
 from __future__ import annotations
 
+from datetime import timedelta
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -120,3 +121,38 @@ def test_session_with_content_is_still_promoted(tmp_path: Path, user: str, assis
     engine.close_session("fecho da aplicacao")
 
     assert len(_session_memories(data)) == 1
+
+
+def test_session_lifecycle_rolls_over_and_reopens_without_duplicate_summaries(tmp_path, monkeypatch):
+    from assistant import session_lifecycle
+
+    engine, manager, data = _engine(tmp_path, _Observer())
+    engine.respond("Bom dia.")
+    manager.record_tool_used("get_active_window")
+    engine._work_session.optional_questions_paused = True
+    manager.last_interaction_at -= timedelta(hours=3)
+    restarts = []
+    prepare = session_lifecycle.prepare_turn
+
+    def record_restart(*args, **kwargs):
+        restarted = prepare(*args, **kwargs)
+        restarts.append(restarted)
+        return restarted
+
+    monkeypatch.setattr(session_lifecycle, "prepare_turn", record_restart)
+    engine.respond("Olá.")
+    assert restarts == [True]
+    assert not engine._work_session.optional_questions_paused
+    assert manager.latest_summary().id == 1
+    assert manager.current_started_at is not None
+    assert len(_session_memories(data)) == 1
+
+    engine.close_session()
+    engine.close_session()
+
+    reopened = SessionManager(data)
+    assert manager.current_started_at is None
+    assert reopened.latest_summary().id == 2
+    assert len(_session_memories(data)) == 1
+    history = ConversationMemory(data, "history.json").load()
+    assert [turn["content"] for turn in history if turn["role"] == "user"] == ["Bom dia.", "Olá."]

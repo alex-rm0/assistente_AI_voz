@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from assistant.agent import Agent, AgentContext, system_state_tool_intent
+from assistant import session_lifecycle
+from assistant.session_lifecycle import session_summary_has_content as session_summary_has_content
 from assistant.turn_input import TurnInput, respond_to_turn
 from assistant.task_state import find_task_by_id, pause_active_task, resume_task
 from assistant.ptpt_address import normalize_ptpt_address
@@ -408,18 +410,6 @@ def _local_ollama_semantic_extractor(llm) -> SemanticExtractor | None:
     return OllamaSemanticExtractor(llm)
 
 
-def session_summary_has_content(summary) -> bool:
-    """Whether a session summary is worth a long-term memory: at least one of
-    tasks changed, tools or decisions (scripts/cleanup_session_summaries.py
-    applies the same rule to stored memories). files_touched does not count:
-    it is the Context Observer's recently modified project files, not what
-    the session did."""
-    return any(
-        str(getattr(summary, name, "") or "").strip()
-        for name in ("tasks_changed", "tools_used", "decisions_taken")
-    )
-
-
 # Phase 8.1 (section 11): internal feature flag for the FIRST activated
 # Presence behavior (question discipline). Deliberately a plain module
 # constant, not config/settings.json -- flip to False to instantly restore
@@ -610,8 +600,7 @@ class AssistantEngine:
         self.voice_language = voice_language or "pt"
         self.now_provider = now_provider or (lambda: datetime.now().astimezone())
         self._ensure_language_preferences()
-        if self.session_manager is not None and self.presence.state == PresenceState.ACTIVE_CONVERSATION:
-            self.session_manager.start_session()
+        session_lifecycle.start_session(self.session_manager, active=self.presence.state == PresenceState.ACTIVE_CONVERSATION)
         self.agent = Agent(
             llm=llm,
             tools=tools,
@@ -828,18 +817,11 @@ class AssistantEngine:
         user_message = str(user_message or "")
         if has_mojibake_markers(user_message):
             debug_text_encoding("assistant_engine_input", user_message)
-        inactive_summary = None
-        if self.session_manager is not None:
-            inactive_summary = self.session_manager.end_if_inactive(60 * 60 * 2, self.context_observer)
-            if inactive_summary is not None:
-                self._remember_session_summary(inactive_summary)
-                # Reset transient dialogue at inactivity; saved history remains available to recall.
-                getattr(self.memory, "begin_current_conversation", lambda: None)()
-                self._conversation_segment_start = 0
-                self._work_session.optional_questions_paused = False
-                self._work_session.curiosity.clear()
-            if self.presence.state == PresenceState.ACTIVE_CONVERSATION:
-                self.session_manager.start_session()
+        session_restarted = session_lifecycle.prepare_turn(
+            self.session_manager, self.context_observer,
+            active=self.presence.state == PresenceState.ACTIVE_CONVERSATION,
+            reset_continuity=self._reset_session_continuity, remember_summary=self._remember_session_summary,
+        )
         request_started_at = time.perf_counter()
         self._begin_turn_trace(user_message)
         update_optional_question_pause(self._work_session, user_message)
@@ -851,7 +833,7 @@ class AssistantEngine:
             # signal for PresenceDecision's continuity logic. Reuses
             # end_if_inactive's own >2h-gap determination rather than
             # re-detecting a restart independently.
-            self._turn_trace["is_restart"] = inactive_summary is not None
+            self._turn_trace["is_restart"] = session_restarted
         self._run_shadow_interpreter(user_message)
         self._record_tool_intent_check(user_message)
         self._perf_log("pedido recebido", request_started_at, request_started_at)
@@ -7935,46 +7917,22 @@ class AssistantEngine:
         for tool_name in tools_used:
             self.session_manager.record_tool_used(tool_name)
 
-    def close_session(self, reason: str = "fecho da aplicacao") -> None:
-        if self.session_manager is not None:
-            self._finish_session(reason)
+    def _reset_session_continuity(self) -> None:
+        getattr(self.memory, "begin_current_conversation", lambda: None)()
+        self._conversation_segment_start = 0
+        self._work_session.optional_questions_paused = False
+        self._work_session.curiosity.clear()
 
-    def _finish_session(self, reason: str) -> None:
-        if self.session_manager is None:
-            return
-        summary = self.session_manager.end_session(self.context_observer, reason=reason)
-        if summary is None:
-            return
-        self._remember_session_summary(summary)
+    def close_session(self, reason: str = "fecho da aplicacao") -> None:
+        session_lifecycle.close_session(self.session_manager, self.context_observer, reason, self._remember_session_summary)
 
     def _remember_session_summary(self, summary) -> None:
-        # KNOWN_ISSUES §5: sessions without content flooded long-term memory;
-        # the summary is still kept in session_manager.sqlite.
-        if not session_summary_has_content(summary):
-            return
-        remember_context_summary = getattr(self.long_term_memory, "remember_context_summary", None)
-        if remember_context_summary is not None:
-            content = (
-                "Resumo de sessao: "
-                f"projeto={summary.main_project or 'desconhecido'}; "
-                f"atividade={summary.main_activity or 'sem atividade principal'}; "
-                f"factos={summary.summary}; "
-                f"ficheiros={summary.files_touched or 'sem ficheiros registados'}; "
-                f"tarefas={summary.tasks_changed or 'sem tarefas alteradas'}; "
-                f"ferramentas={summary.tools_used or 'sem ferramentas registadas'}; "
-                f"decisoes={summary.decisions_taken or 'sem decisoes registadas'}; "
-                f"proximo_passo={summary.next_suggested_step or 'sem inferencia'}."
-            )
-            remember_context_summary(content, project=summary.main_project)
+        session_lifecycle.remember_session_summary(self.long_term_memory, summary)
 
     def _sync_session_with_presence(self, previous_state: PresenceState, current_state: PresenceState) -> None:
-        if self.session_manager is None or previous_state == current_state:
-            return
-        if current_state == PresenceState.ACTIVE_CONVERSATION:
-            self.session_manager.start_session()
-            return
-        if current_state == PresenceState.OFFLINE:
-            self._finish_session("modo OFFLINE")
+        session_lifecycle.sync_presence(
+            self.session_manager, self.context_observer, previous_state, current_state, self._remember_session_summary,
+        )
 
     def _activate_contexts(self, user_message: str) -> list[ActiveContext]:
         self.active_contexts = self.context_manager.identify(user_message)
