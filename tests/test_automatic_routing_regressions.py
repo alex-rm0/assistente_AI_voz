@@ -3916,6 +3916,26 @@ def test_active_task_m_clear_conversation_clears_task(tmp_path: Path) -> None:
     assert engine._active_task_context is None
 
 
+def test_task_resume_keeps_target_when_active_task_is_already_in_stack(tmp_path: Path) -> None:
+    from assistant.conversation import ActivityInterpretation, ActiveTaskContext
+
+    engine, *_ = make_engine(tmp_path, mode="local")
+    active = ActiveTaskContext(id="current", task_type="writing")
+    target = ActiveTaskContext(id="earlier", task_type="plan_trip", active_artifact_id="trip-card",
+                               parameters={"destination": "Porto"}, status="paused")
+    engine._work_session.active_task = active
+    engine._work_session.paused_task_stack = [active, target]
+
+    resumed = engine._resume_task_from_stack(ActivityInterpretation(task_type="plan_trip", resumes_task=True))
+
+    assert resumed is target
+    assert engine._work_session.active_task is target
+    assert target.active_artifact_id == "trip-card"
+    assert target.parameters["destination"] == "Porto"
+    assert engine._work_session.paused_task_stack == [active]
+    assert active.status == "paused"
+
+
 def test_active_task_generic_trip_email_switch_and_resume_real_conversation(tmp_path: Path) -> None:
     """A generic planning task can be paused by a real email task, the
     workspace command in the middle does not drop the activity, and the
@@ -6762,6 +6782,8 @@ def test_workspace_reference_e_writing_task_preserved_when_planning_focused(tmp_
     _start_plan_trip_with_destination(engine)
     plan_ctx = engine._work_session.active_task
     assert plan_ctx is not None
+    plan_parameters = dict(plan_ctx.parameters)
+    plan_artifact_id = plan_ctx.active_artifact_id
     engine.respond("vamos escrever também um mail")
     writing_ctx_before = engine._work_session.active_task
     assert writing_ctx_before is not None and writing_ctx_before.task_type == "writing"
@@ -6773,6 +6795,9 @@ def test_workspace_reference_e_writing_task_preserved_when_planning_focused(tmp_
     assert writing_ctx_after is not None
     assert writing_ctx_after.id == plan_ctx.id
     assert writing_ctx_after.task_type == "plan_trip"
+    assert writing_ctx_after.parameters == plan_parameters
+    assert writing_ctx_after.active_artifact_id == plan_artifact_id
+    assert engine._work_session.attention.focus_object_id == plan_artifact_id
     assert engine._work_session.attention.object_states[writing_artifact_id] == ACTIVE
     assert writing_artifact_id in engine._work_session.objects
     assert any(task.id == writing_ctx_before.id for task in engine._work_session.paused_task_stack)

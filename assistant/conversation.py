@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from assistant.agent import Agent, AgentContext, system_state_tool_intent
 from assistant.turn_input import TurnInput, respond_to_turn
+from assistant.task_state import find_task_by_id, pause_active_task, resume_task
 from assistant.ptpt_address import normalize_ptpt_address
 from assistant.personal_memory_commands import MemoryConsent, guard_memory_claim, handle_personal_memory, recall_project_facts
 from assistant.action_claims import detect_ungrounded_workspace_operation_claim as _detect_ungrounded_workspace_operation_claim, unsupported_send_claim, send_not_executed_response, unsupported_draft_edit_claim, guard_external_access_claim
@@ -3271,13 +3272,7 @@ class AssistantEngine:
 
         current = self._work_session.active_task
         previous_type = current.task_type if current is not None and current.id != target_task.id else ""
-        if current is not None and current.id != target_task.id and current.status not in ("completed", "cancelled"):
-            self._pause_active_task()
-
-        self._paused_task_stack = [task for task in self._paused_task_stack if task.id != target_task.id]
-        target_task.status = "ready" if not self._missing_task_fields(target_task) else "collecting"
-        self._touch_task(target_task)
-        self._active_task_context = target_task
+        resume_task(self._work_session, target_task, touch=self._touch_task, missing_fields=self._missing_task_fields)
 
         levels: dict[str, str] = {}
         if current is not None and current.active_artifact_id and current.id != target_task.id:
@@ -3310,13 +3305,7 @@ class AssistantEngine:
         return self._task_continuation_response(target_task)
 
     def _find_task_by_id(self, task_id: str) -> ActiveTaskContext | None:
-        active = self._work_session.active_task
-        if active is not None and active.id == task_id:
-            return active
-        for task in self._paused_task_stack:
-            if task.id == task_id:
-                return task
-        return None
+        return find_task_by_id(self._work_session, task_id)
 
     def _apply_global_workspace_visibility(self, action: str) -> None:
         """Semantic "all" workspace operation.
@@ -3645,15 +3634,7 @@ class AssistantEngine:
         self._turn_trace["task_stack_depth"] = len(self._paused_task_stack)
 
     def _pause_active_task(self) -> None:
-        ctx = self._active_task_context
-        if ctx is None or ctx.status in ("completed", "cancelled"):
-            return
-        ctx.status = "paused"
-        self._touch_task(ctx)
-        self._paused_task_stack = [task for task in self._paused_task_stack if task.id != ctx.id]
-        self._paused_task_stack.append(ctx)
-        self._active_task_context = None
-        if self._turn_trace is not None:
+        if pause_active_task(self._work_session, self._touch_task) and self._turn_trace is not None:
             self._turn_trace["task_paused"] = True
             self._turn_trace["task_stack_depth"] = len(self._paused_task_stack)
 
@@ -3663,12 +3644,8 @@ class AssistantEngine:
             return None
         current = self._active_task_context
         previous_type = current.task_type if current is not None else ""
-        if current is not None and current.status not in ("completed", "cancelled"):
-            self._pause_active_task()
-        resumed = self._paused_task_stack.pop(target_index)
-        resumed.status = "ready" if not self._missing_task_fields(resumed) else "collecting"
-        self._touch_task(resumed)
-        self._active_task_context = resumed
+        resumed = self._paused_task_stack[target_index]
+        resume_task(self._work_session, resumed, touch=self._touch_task, missing_fields=self._missing_task_fields)
         if self._turn_trace is not None:
             self._turn_trace["task_resumed"] = True
             self._turn_trace["task_paused"] = bool(previous_type)
