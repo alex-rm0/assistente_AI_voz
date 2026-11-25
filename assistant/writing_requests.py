@@ -1,6 +1,17 @@
 """Narrow writing entry detection, independent of conversation execution."""
 import re
 
+from assistant.text_matching import normalize_for_matching
+
+
+def recover_email_request(message, recent_history):
+    if not re.fullmatch(r"um (?:e[ -]?mail|mail)", normalize_for_matching(message).strip(" .,!?:;")):
+        return message
+    previous = next((turn["content"] for turn in reversed(recent_history(message, limit=2)) if turn["role"] == "user"), "")
+    if re.fullmatch(r"(?:aqui )?quero (?:escrever|redigir) um mel", normalize_for_matching(previous).strip(" .,!?:;")):
+        return "Quero escrever um email."
+    return message
+
 
 def incomplete_writing_request(normalized_message, batch_count=1):
     text = normalized_message.replace("-", " ").strip(" .,!?:;")

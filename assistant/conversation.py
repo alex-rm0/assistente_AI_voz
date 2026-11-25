@@ -25,7 +25,7 @@ from assistant.action_claims import detect_ungrounded_workspace_operation_claim 
 from assistant.artifact_export import export_kind, presentation_to_text
 from assistant.writing_corrections import try_recipient_correction, extract_contextual_writing_recipient as _extract_contextual_writing_recipient
 from assistant.writing_continuity import canonical_email_question as _compose_email_question, canonical_email_turn, email_content_fragment, is_email_resume_request, try_written_email_reference, writing_workflow_question as _writing_workflow_question
-from assistant.writing_requests import incomplete_writing_request
+from assistant.writing_requests import incomplete_writing_request, recover_email_request
 from assistant.writing_presentation import clean_new_email_subject, remove_unsolicited_greeting, is_writing_language_feedback as _is_writing_language_feedback
 from assistant.addressable_content import (
     build_addressable_content,
@@ -1135,7 +1135,7 @@ class AssistantEngine:
         if draft_response is not None:
             return self._complete_turn(user_message, draft_response, "WRITING_WORKFLOW",
                                        technical=True, selected_path="WRITING_TASK", tools_used=self._last_fast_tools_used)
-        normalized_for_writing = _normalize_text(user_message)
+        normalized_for_writing = _normalize_text(writing_request := recover_email_request(user_message, self._recent_conversation_history))
         plural_writing_request = _extract_writing_batch_count(normalized_for_writing) > 1
         if (
             self._pending_writing_task is None
@@ -1147,7 +1147,7 @@ class AssistantEngine:
             )
             and not (self._active_task_context is not None and self._active_task_context.task_type == "compose_email")
         ):
-            writing_workflow_response = self._try_writing_workflow(user_message)
+            writing_workflow_response = self._try_writing_workflow(writing_request)
             if writing_workflow_response is not None:
                 writing_workflow_response = self._complete_turn(
                     user_message,

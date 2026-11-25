@@ -408,3 +408,9 @@ def test_spoken_minimize_targets_the_visible_email(tmp_path, message):
     engine.respond("Escreve o rascunho.")
     engine.respond(message)
     assert engine._work_session.attention.object_states[artifact] == "minimized"
+
+def test_short_email_correction_recovers_the_writing_request(tmp_path):
+    engine, _ = english_engine(tmp_path, ["What would you like help with?"])
+    engine.respond("Aqui quero escrever um mel.")
+    response = engine.respond("Um e-mail.")
+    assert response == "Who is the email for?"
