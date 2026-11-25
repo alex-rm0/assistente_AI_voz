@@ -15,18 +15,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from assistant.agent import Agent, AgentContext, system_state_tool_intent
-from assistant import session_lifecycle
+from assistant import session_lifecycle, task_orchestrator
+from assistant.task_orchestrator import _generic_activity_question as _generic_activity_question
 from assistant.session_lifecycle import session_summary_has_content as session_summary_has_content
 from assistant.turn_input import TurnInput, respond_to_turn
 from assistant.task_activity import (
     ActivityInterpretation,
     _ACTIVITY_SWITCH_PHRASES,
-    _TASK_CANCEL_PHRASES,
-    _TASK_EXPLICIT_EXIT_PHRASES,
-    _TASK_PAUSE_PHRASES,
-    _TASK_RESUME_PHRASES,
-    _detect_new_task_intent,
-    _detect_task_control_action,
     _extract_comparison_options_from_text,
     _extract_generic_activity_fields,
     _infer_generic_comparison_category,
@@ -34,21 +29,18 @@ from assistant.task_activity import (
     _missing_generic_activity_fields,
     _task_metadata,
 )
-from assistant.task_state import find_task_by_id, pause_active_task, resume_task
+from assistant.task_state import find_task_by_id, resume_task
 from assistant.ptpt_address import normalize_ptpt_address
 from assistant.personal_memory_commands import MemoryConsent, guard_memory_claim, handle_personal_memory, recall_project_facts
 from assistant.action_claims import detect_ungrounded_workspace_operation_claim as _detect_ungrounded_workspace_operation_claim, unsupported_send_claim, send_not_executed_response, unsupported_draft_edit_claim, guard_external_access_claim
 from assistant.artifact_export import export_kind, presentation_to_text
 from assistant.writing_corrections import try_recipient_correction, extract_contextual_writing_recipient as _extract_contextual_writing_recipient
-from assistant.writing_continuity import canonical_email_question as _compose_email_question, canonical_email_turn, is_email_resume_request, try_written_email_reference, writing_workflow_question as _writing_workflow_question
+from assistant.writing_continuity import is_email_resume_request, try_written_email_reference, writing_workflow_question as _writing_workflow_question
 from assistant.writing_requests import incomplete_writing_request, recover_email_request
 from assistant.writing_tasks import (
     _PURPOSE_LABELS,
     _ROLE_LABELS,
-    _TASK_GENERATION_MAX_ATTEMPTS,
     _WRITING_CLOCK,
-    _compose_email_correction_prompt,
-    _compose_email_task_prompt,
     _extract_compose_email_fields,
     _extract_contextual_writing_purpose,
     _extract_writing_batch_count,
@@ -57,7 +49,6 @@ from assistant.writing_tasks import (
     _refresh_pending_writing_task_state,
     _requested_writing_clock,
     _update_pending_writing_task,
-    _validate_task_generation,
     _writing_clock_value,
     _writing_task_local_fallback,
     _writing_task_prompt,
@@ -128,10 +119,7 @@ from assistant.representation import (
 from assistant.task_intelligence import (
     answer_workspace_task_query,
     cognitive_task_view_model,
-    needs_task_reference_clarification,
-    task_dialogue_response,
     task_card_summary,
-    task_option_titles,
     update_task_knowledge,
 )
 from assistant.task_research import OllamaSemanticExtractor, SemanticExtractor
@@ -2924,41 +2912,12 @@ class AssistantEngine:
     # see final report for why the two coexist instead of merging.
 
     def _try_active_task_turn(self, user_message: str) -> str | None:
-        """Top-level routing check (see _respond_inner, right after
-        _try_workspace_command): handles both starting a new task from a
-        plain trigger phrase and continuing/pausing/resuming/cancelling an
-        existing one. Never touches self.llm/self.response_composer --
-        deterministic fragment turns are llm_calls=0 by construction."""
         normalized = _normalize_text(user_message).strip(" .!?")
         if not normalized:
             return None
         if _asks_to_read_file(normalized) and re.search(r"\.(?:txt|md|pdf|docx)\b", user_message, re.I):
             return None
-        ctx_before = self._active_task_context
-        had_active_task = ctx_before is not None and ctx_before.status not in ("completed", "cancelled", "paused")
-        response = canonical_email_turn(ctx_before, user_message, self.response_language) if had_active_task else None
-        if response is not None and self._turn_trace is not None:
-            self._turn_trace.update(active_task_id=ctx_before.id, task_continuation_detected=True,
-                                    active_task_continuation_evidence="canonical_email_control_or_query",
-                                    response_grounded=True, grounding_sources=["TRANSIENT_WORKFLOW"])
-        if response is None:
-            response = self._process_task_turn(user_message, normalized)
-        if self._task_execution_requested:
-            self._task_execution_requested = False
-            ctx = self._active_task_context
-            if ctx is not None:
-                return self._execute_active_task(ctx)
-        # P0 routing authority: a live task no longer owns every
-        # unclassified utterance. If no positive evidence was found, record
-        # the rejection and let later routes handle the turn.
-        if response is None and had_active_task and self._turn_trace is not None:
-            explicit_signal = contains_any_phrase(
-                normalized, _TASK_EXPLICIT_EXIT_PHRASES + _TASK_CANCEL_PHRASES + _TASK_PAUSE_PHRASES
-            )
-            if not explicit_signal:
-                self._turn_trace["task_continuation_rejected"] = True
-                self._turn_trace["active_task_continuation_rejected_reason"] = "no_positive_task_evidence"
-        return response
+        return task_orchestrator.try_active_task_turn(self, user_message, normalized)
 
     def _try_task_intelligence_query(self, user_message: str) -> str | None:
         response, task = answer_workspace_task_query(self._work_session, user_message, self.response_language, resolve_semantic_targets)
@@ -2978,247 +2937,15 @@ class AssistantEngine:
             return "turn-current"
 
     def _process_task_turn(self, raw_message: str, normalized_message: str) -> str | None:
-        """Returns a response if this text meaningfully created/updated/
-        resolved the active task; None means "not task-related, caller
-        should fall back to its own normal handling" (never GENERAL_
-        CONVERSATION by force -- an unrelated turn just isn't consumed)."""
-        interpretation = _interpret_activity(raw_message, normalized_message, self._active_task_context, self._paused_task_stack)
-        if interpretation.confidence:
-            self._record_activity_interpretation(interpretation)
+        return task_orchestrator.process_task_turn(self, raw_message, normalized_message)
 
-        if interpretation.resumes_task:
-            resumed = self._resume_task_from_stack(interpretation)
-            if resumed is not None:
-                return self._task_continuation_response(resumed)
-
-        ctx = self._active_task_context
-        if ctx is not None and ctx.status not in ("completed", "cancelled"):
-            if contains_any_phrase(normalized_message, _TASK_CANCEL_PHRASES):
-                self._active_task_context = None
-                if self._turn_trace is not None:
-                    self._turn_trace["task_continuation_detected"] = True
-                    self._turn_trace["active_task_status"] = "cancelled"
-                return "Cancelei essa tarefa."
-            if contains_any_phrase(normalized_message, _TASK_PAUSE_PHRASES):
-                self._pause_active_task()
-                if self._turn_trace is not None:
-                    self._turn_trace["task_continuation_detected"] = True
-                    self._turn_trace["active_task_status"] = "paused"
-                return "Fica em pausa. Diz para continuarmos quando quiseres."
-            if (
-                interpretation.starts_task
-                and interpretation.task_type
-                and interpretation.task_type != ctx.task_type
-                and not (ctx.task_type == "compose_email" and interpretation.task_type == "writing")
-            ):
-                capacity_response = self._maybe_prepare_task_surface_capacity_action(raw_message)
-                if capacity_response:
-                    return capacity_response
-                previous_type = ctx.task_type
-                self._pause_active_task()
-                new_ctx = self._create_task_context(
-                    interpretation.task_type,
-                    activity_family=interpretation.activity_family,
-                    domain=interpretation.domain,
-                    artifact_type=interpretation.artifact_type,
-                    goal=interpretation.goal,
-                )
-                updated_fields = self._extract_task_fields(new_ctx, raw_message, interpretation.remaining_content or normalized_message)
-                materialized_options = self._materialize_comparison_options_from_context(new_ctx, raw_message)
-                if materialized_options and "options" not in updated_fields:
-                    updated_fields.append("options")
-                knowledge_entries = update_task_knowledge(self._work_session, new_ctx, raw_message, turn_id=self._current_turn_reference())
-                new_ctx.source_turns.append(raw_message)
-                self._active_task_context = new_ctx
-                self._touch_task(new_ctx)
-                if self._turn_trace is not None:
-                    self._turn_trace["task_switched"] = True
-                    self._turn_trace["task_paused"] = True
-                    self._turn_trace["task_started"] = True
-                    self._turn_trace["previous_active_task_type"] = previous_type
-                    self._turn_trace["new_active_task_type"] = new_ctx.task_type
-                    self._turn_trace["active_task_selected_path"] = "TASK_SWITCH"
-                    self._turn_trace["task_continuation_detected"] = False
-                    self._turn_trace["task_fields_updated"] = updated_fields
-                    self._turn_trace["task_knowledge_updated_count"] = len(knowledge_entries)
-                    self._turn_trace["task_context_source"] = "deterministic_activity"
-                    self._turn_trace["task_turn_intent"] = "switch"
-                return self._task_continuation_response(new_ctx, raw_message, knowledge_entries)
-            if contains_any_phrase(normalized_message, _TASK_EXPLICIT_EXIT_PHRASES):
-                # Section 13: only an EXPLICIT signal ("já agora explica-me
-                # X") lets a mention of the task's own topic fall through to
-                # normal conversation/LLM for THIS turn -- the task itself
-                # is left as-is (not cancelled), just not consumed here.
-                return None
-            if ctx.status == "paused":
-                if contains_any_phrase(normalized_message, _TASK_RESUME_PHRASES):
-                    ctx.status = "ready" if not self._missing_task_fields(ctx) else "collecting"
-                    self._touch_task(ctx)
-                    if self._turn_trace is not None:
-                        self._turn_trace["task_continuation_detected"] = True
-                        self._turn_trace["active_task_status"] = ctx.status
-                    return self._task_continuation_response(ctx, raw_message, [])
-                return None  # a paused task never silently swallows unrelated turns
-            # Section 1/5: classify TASK_CONTROL ("podes escrever", "escreve",
-            # a bare "podes"/"sim" confirming a just-asked pending offer)
-            # BEFORE any data extraction runs -- otherwise a control phrase
-            # with no other recognizable field falls into the topic
-            # catch-all heuristic below and gets stored as if it were the
-            # email's subject (the exact real bug: "Assunto: podes escrever").
-            control_action = _detect_task_control_action(normalized_message, ctx)
-            if control_action:
-                if self._turn_trace is not None:
-                    self._turn_trace["task_turn_intent"] = "control"
-                    self._turn_trace["task_control_action"] = control_action
-                    self._turn_trace["active_task_continuation_evidence"] = "task_control_language"
-                    self._turn_trace["task_continuation_rejected"] = False
-                    self._turn_trace["active_task_continuation_rejected_reason"] = ""
-                if control_action == "execute" and ctx.status in ("ready", "reviewing"):
-                    ctx.pending_action = ""
-                    self._task_execution_requested = True
-                    return None
-                # Not ready yet, or an unrecognized control action -- surface
-                # what's still missing instead of silently doing nothing.
-                return self._task_continuation_response(ctx, raw_message, [])
-            if interpretation.refines_task and interpretation.task_type and interpretation.task_type != ctx.task_type:
-                previous_type = ctx.task_type
-                self._specialize_task(ctx, interpretation)
-                if self._turn_trace is not None:
-                    self._turn_trace["task_specialized"] = True
-                    self._turn_trace["previous_active_task_type"] = previous_type
-                    self._turn_trace["new_active_task_type"] = ctx.task_type
-            if ctx.task_type == "compose_email" and interpretation.task_type == "writing":
-                if self._turn_trace is not None:
-                    self._turn_trace["task_continuation_detected"] = True
-                    self._turn_trace["task_fields_updated"] = []
-                    self._turn_trace["task_context_source"] = "deterministic_activity"
-                    self._turn_trace["task_turn_intent"] = "continue"
-                return self._task_continuation_response(ctx, raw_message, [])
-            if needs_task_reference_clarification(self._work_session, ctx, raw_message):
-                options = task_option_titles(self._work_session, ctx)
-                labels = " ou ".join(options[:3]) if options else "qual opção"
-                if self._turn_trace is not None:
-                    self._turn_trace["task_continuation_detected"] = True
-                    self._turn_trace["task_turn_intent"] = "clarify_reference"
-                    self._turn_trace["active_task_continuation_evidence"] = "ambiguous_task_reference"
-                    self._turn_trace["task_continuation_rejected"] = False
-                return f"Quando dizes isso, estás a falar de {labels}?"
-            same_task_start = bool(interpretation.starts_task and interpretation.task_type == ctx.task_type)
-            allow_unclassified_note = bool(interpretation.continues_task or interpretation.refines_task or same_task_start)
-            updated_fields = self._extract_task_fields(
-                ctx,
-                raw_message,
-                normalized_message,
-                allow_unclassified_note=allow_unclassified_note,
-            )
-            if not updated_fields and (interpretation.continues_task or interpretation.refines_task or same_task_start):
-                updated_fields = _extract_generic_activity_fields(
-                    ctx,
-                    raw_message,
-                    normalized_message,
-                    allow_unclassified_note=True,
-                )
-            if not updated_fields:
-                if self._turn_trace is not None:
-                    self._turn_trace["active_task_continuation_evidence"] = ""
-                    self._turn_trace["task_continuation_rejected"] = True
-                    self._turn_trace["active_task_continuation_rejected_reason"] = "no_positive_task_evidence"
-                return None
-            knowledge_entries = update_task_knowledge(self._work_session, ctx, raw_message, turn_id=self._current_turn_reference())
-            ctx.source_turns.append(raw_message)
-            self._touch_task(ctx)
-            if self._turn_trace is not None:
-                self._turn_trace["task_continuation_detected"] = True
-                self._turn_trace["active_task_continuation_evidence"] = (
-                    "activity_context_match" if allow_unclassified_note else "recognized_task_fields"
-                )
-                self._turn_trace["task_continuation_rejected"] = False
-                self._turn_trace["active_task_continuation_rejected_reason"] = ""
-                self._turn_trace["task_fields_updated"] = updated_fields
-                self._turn_trace["task_knowledge_updated_count"] = len(knowledge_entries)
-                self._turn_trace["task_context_source"] = "deterministic"
-                self._turn_trace["task_turn_intent"] = "refine" if interpretation.refines_task else ("continue" if same_task_start else "data")
-            return self._task_continuation_response(ctx, raw_message, knowledge_entries)
-
-        task_type = interpretation.task_type or _detect_new_task_intent(normalized_message)
-        if not task_type:
-            return None
-        capacity_response = self._maybe_prepare_task_surface_capacity_action(raw_message)
-        if capacity_response:
-            return capacity_response
-        ctx = self._create_task_context(
-            task_type,
-            activity_family=interpretation.activity_family,
-            domain=interpretation.domain,
-            artifact_type=interpretation.artifact_type,
-            goal=interpretation.goal,
-        )
-        updated_fields = self._extract_task_fields(ctx, raw_message, normalized_message)
-        materialized_options = self._materialize_comparison_options_from_context(ctx, raw_message)
-        if materialized_options and "options" not in updated_fields:
-            updated_fields.append("options")
-        knowledge_entries = update_task_knowledge(self._work_session, ctx, raw_message, turn_id=self._current_turn_reference())
-        ctx.source_turns.append(raw_message)
-        self._active_task_context = ctx
-        if self._turn_trace is not None:
-            self._turn_trace["task_continuation_detected"] = False
-            self._turn_trace["task_started"] = True
-            self._turn_trace["new_active_task_type"] = ctx.task_type
-            if ctx.task_type != "compose_email":
-                self._turn_trace["active_task_selected_path"] = "TASK_START"
-            self._turn_trace["task_fields_updated"] = updated_fields
-            self._turn_trace["task_knowledge_updated_count"] = len(knowledge_entries)
-            self._turn_trace["task_context_source"] = "deterministic_activity" if interpretation.task_type else "deterministic"
-            self._turn_trace["task_turn_intent"] = "data"
-        return self._task_continuation_response(ctx, raw_message, knowledge_entries)
-
-    def _record_activity_interpretation(self, interpretation: ActivityInterpretation) -> None:
-        if self._turn_trace is None:
-            return
-        self._turn_trace["activity_detected"] = True
-        self._turn_trace["activity_family"] = interpretation.activity_family
-        self._turn_trace["activity_domain"] = interpretation.domain
-        self._turn_trace["activity_artifact_type"] = interpretation.artifact_type
-        self._turn_trace["activity_confidence"] = interpretation.confidence
-        self._turn_trace["activity_reason"] = interpretation.reason
-        self._turn_trace["activity_remaining_content"] = interpretation.remaining_content
-        self._turn_trace["task_stack_depth"] = len(self._paused_task_stack)
 
     def _pause_active_task(self) -> None:
-        if pause_active_task(self._work_session, self._touch_task) and self._turn_trace is not None:
-            self._turn_trace["task_paused"] = True
-            self._turn_trace["task_stack_depth"] = len(self._paused_task_stack)
+        task_orchestrator.pause_current_task(self)
 
     def _resume_task_from_stack(self, interpretation: ActivityInterpretation) -> ActiveTaskContext | None:
-        target_index = _find_task_stack_match(self._paused_task_stack, interpretation)
-        if target_index is None:
-            return None
-        current = self._active_task_context
-        previous_type = current.task_type if current is not None else ""
-        resumed = self._paused_task_stack[target_index]
-        resume_task(self._work_session, resumed, touch=self._touch_task, missing_fields=self._missing_task_fields)
-        if self._turn_trace is not None:
-            self._turn_trace["task_resumed"] = True
-            self._turn_trace["task_paused"] = bool(previous_type)
-            self._turn_trace["previous_active_task_type"] = previous_type
-            self._turn_trace["new_active_task_type"] = resumed.task_type
-            if resumed.task_type != "compose_email":
-                self._turn_trace["active_task_selected_path"] = "TASK_RESUME"
-            self._turn_trace["task_continuation_detected"] = True
-            self._turn_trace["task_stack_depth"] = len(self._paused_task_stack)
-        return resumed
+        return task_orchestrator.resume_task_from_stack(self, interpretation, _find_task_stack_match)
 
-    def _specialize_task(self, ctx: ActiveTaskContext, interpretation: ActivityInterpretation) -> None:
-        ctx.task_type = interpretation.task_type or ctx.task_type
-        if interpretation.activity_family != "unknown":
-            ctx.activity_family = interpretation.activity_family
-        if interpretation.domain != "unknown":
-            ctx.domain = interpretation.domain
-        if interpretation.artifact_type != "unknown":
-            ctx.artifact_type = interpretation.artifact_type
-        if interpretation.goal:
-            ctx.goal = interpretation.goal
-        self._touch_task(ctx)
 
     def _create_task_context(
         self,
@@ -3270,30 +2997,7 @@ class AssistantEngine:
         return _missing_generic_activity_fields(ctx)
 
     def _task_continuation_response(self, ctx: ActiveTaskContext, user_message: str = "", knowledge_delta: list | None = None) -> str:
-        ctx.missing_information = self._missing_task_fields(ctx)
-        ctx.status = "ready" if not ctx.missing_information else "collecting"
-        # _update_task_artifact_ui assigns ctx.active_artifact_id the FIRST
-        # time it runs -- must happen before the telemetry read below, or
-        # the very first turn that creates the artifact reports an empty
-        # task_artifact_id (only "fixing itself" from the second turn on).
-        self._update_task_artifact_ui(ctx)
-        if self._turn_trace is not None:
-            self._turn_trace["active_task_id"] = ctx.id
-            self._turn_trace["active_task_type"] = ctx.task_type
-            self._turn_trace["active_task_status"] = ctx.status
-            self._turn_trace["task_known_fields"] = {**ctx.entities, **ctx.parameters}
-            self._turn_trace["task_missing_fields"] = list(ctx.missing_information)
-            self._turn_trace["task_artifact_id"] = ctx.active_artifact_id
-        if ctx.task_type == "compose_email":
-            return _compose_email_question(ctx, self.response_language)
-        response = task_dialogue_response(
-            self._work_session,
-            ctx,
-            user_message,
-            knowledge_delta=knowledge_delta or [],
-            response_language=self.response_language,
-        )
-        return response or _generic_activity_question(ctx, self.response_language)
+        return task_orchestrator.task_continuation_response(self, ctx, user_message, knowledge_delta)
 
     def _update_task_artifact_ui(self, ctx: ActiveTaskContext) -> None:
         # Section 9/10/16: a progressive WorkspaceObject that fills in as
@@ -3398,163 +3102,7 @@ class AssistantEngine:
         )
 
     def _execute_active_task(self, ctx: ActiveTaskContext) -> str:
-        # Section 6: the only place in the ActiveTaskContext flow allowed to
-        # call the LLM -- deterministic data/control turns (llm_calls=0)
-        # never reach here. Section 11: provider choice stays with the
-        # normal router (task_profile, never a hardcoded provider).
-        if ctx.task_type != "compose_email":
-            return "Ainda não sei executar este tipo de tarefa."
-        ctx.status = "working"
-        if self._turn_trace is not None:
-            self._turn_trace["task_execution_started"] = True
-            self._turn_trace["active_task_selected_path"] = "TASK_EXECUTION"
-
-        missing = self._missing_task_fields(ctx)
-        facts, instruction = _compose_email_task_prompt(ctx)
-        if self._turn_trace is not None:
-            # Section 13: structural snapshot of what the model is ABOUT TO
-            # receive -- never the full generated content.
-            self._turn_trace["model_context_task_type"] = ctx.task_type
-            self._turn_trace["model_context_task_status"] = ctx.status
-            self._turn_trace["model_context_known_fields"] = sorted({**ctx.entities, **ctx.parameters}.keys())
-            self._turn_trace["model_context_missing_fields"] = list(missing)
-            self._turn_trace["model_context_recipient_present"] = bool(ctx.entities.get("recipient") or ctx.entities.get("recipientRole"))
-            self._turn_trace["model_context_topic_present"] = bool(ctx.parameters.get("topic"))
-            self._turn_trace["model_context_key_points_count"] = len(ctx.key_points)
-            self._turn_trace["model_context_instruction_ready_to_execute"] = True
-
-        # Section 12.C: if the constructed context doesn't actually back up
-        # what "ready" is supposed to guarantee (recipient-or-role + topic),
-        # that is Echo's own fault, not the model's -- never even spend an
-        # LLM call on a prompt we already know is incomplete.
-        if missing:
-            ctx.status = "collecting" if "recipient" in missing else "ready"
-            self._touch_task(ctx)
-            if self._turn_trace is not None:
-                self._turn_trace["task_execution_completed"] = False
-                self._turn_trace["fault_detected"] = True
-                self._turn_trace["fault_stage"] = "prompt_construction"
-                self._turn_trace["fault_owner"] = "echo_mechanism"
-                self._turn_trace["fault_reason"] = "task_marked_executable_with_missing_fields"
-                self._turn_trace["expected_context_present"] = False
-                self._turn_trace["active_task_status"] = ctx.status
-            return self._task_continuation_response(ctx)
-
-        if self._turn_trace is not None:
-            self._turn_trace["expected_context_present"] = True
-
-        def _generate(current_instruction: str, attempt_number: int) -> tuple[str, str, str]:
-            task_profile = {
-                "task_type": "compose_email",
-                "document_chars": sum(len(fact) for fact in facts),
-                "document_requires_fidelity": True,
-                "document_requires_full_output": True,
-                "document_regeneration_attempt": attempt_number,
-                "preferred_provider": "auto",
-            }
-            generated = self.response_composer.compose(
-                ComposerRequest(
-                    intent="compose_email_task",
-                    user_message="Redige o email com base nos dados fornecidos.",
-                    facts=facts,
-                    intent_instruction=current_instruction,
-                    fallback="Não consegui gerar o email agora. Podes pedir para tentar outra vez.",
-                    response_language=self.response_language,
-                    language_instruction=self._language_instruction(),
-                    task_profile=task_profile,
-                )
-            )
-            decision = getattr(self.llm, "last_routing_decision", None)
-            return (
-                generated,
-                str(getattr(decision, "provider", "") or "") if decision else "",
-                str(getattr(decision, "model", "") or "") if decision else "",
-            )
-
-        max_attempts = _TASK_GENERATION_MAX_ATTEMPTS
-        reply, provider, model = _generate(instruction, 1)
-        valid, reason = _validate_task_generation(reply, ctx)
-        attempt_count = 1
-        recovery_attempted = False
-        recovery_succeeded = False
-        # Section 12.D/E: the model received the RIGHT context and the RIGHT
-        # instruction (expected_context_present is True at this point) but
-        # still didn't execute -- that failure is the model's, not Echo's.
-        model_output_valid = valid
-        # The ORIGINAL failure reason -- kept even after a successful
-        # recovery, so fault_reason still explains WHAT went wrong on
-        # attempt 1 instead of being overwritten by attempt 2's "valid".
-        original_failure_reason = reason if not valid else ""
-
-        if not valid and max_attempts > 1:
-            recovery_attempted = True
-            correction = _compose_email_correction_prompt(reason)
-            reply2, provider2, model2 = _generate(correction, 2)
-            attempt_count = 2
-            valid2, reason2 = _validate_task_generation(reply2, ctx)
-            reply, provider, model = reply2, provider2, model2
-            if valid2:
-                valid = True
-                reason = reason2
-                recovery_succeeded = True
-            else:
-                reason = reason2
-
-        if valid:
-            ctx.parameters["generated_draft"] = reply.strip()
-            ctx.status = "reviewing"
-        else:
-            ctx.status = "ready"
-        self._touch_task(ctx)
-        if self._turn_trace is not None:
-            self._turn_trace["task_execution_completed"] = True
-            self._turn_trace["task_generation_provider"] = provider
-            self._turn_trace["task_generation_model"] = model
-            self._turn_trace["task_generation_validation_reason"] = reason
-            self._turn_trace["task_output_validation_passed"] = valid
-            self._turn_trace["task_output_validation_reason"] = reason
-            self._turn_trace["task_generation_attempt"] = attempt_count
-            self._turn_trace["task_generation_max_attempts"] = max_attempts
-            self._turn_trace["model_received_expected_context"] = True
-            self._turn_trace["model_output_valid"] = model_output_valid
-            self._turn_trace["recovery_attempted"] = recovery_attempted
-            self._turn_trace["recovery_succeeded"] = recovery_succeeded
-            if not model_output_valid:
-                # Section 12.D: right context, right "you are ready, do not
-                # ask" instruction, and the model STILL asked for more
-                # information or produced a non-artifact -- that is on the
-                # model, not on Echo's mechanism.
-                self._turn_trace["fault_detected"] = True
-                self._turn_trace["fault_stage"] = "model_generation"
-                self._turn_trace["fault_owner"] = "model"
-                self._turn_trace["fault_reason"] = original_failure_reason or reason
-            self._turn_trace["active_task_status"] = ctx.status
-            self._turn_trace["active_task_id"] = ctx.id
-            self._turn_trace["active_task_type"] = ctx.task_type
-            self._turn_trace["task_known_fields"] = {**ctx.entities, **ctx.parameters}
-            self._turn_trace["task_artifact_id"] = ctx.active_artifact_id
-        # Section 8: an invalid model reply must never become the artifact
-        # -- _update_task_artifact_ui only ever reads ctx.parameters
-        # ["generated_draft"], which is only set in the `valid` branch above.
-        self._update_task_artifact_ui(ctx)
-        if not valid:
-            return "Tive dificuldade a gerar o email agora. Podes pedir para tentar outra vez."
-        return "Escrevi uma primeira versão do email. Dá uma vista de olhos no artefacto."
-
-    # --- Phase 3 (Cognitive Workspace Blueprint v2): a NARROW, explicitly
-    # scoped natural-language bridge for representation commands only
-    # (section 11). This is deliberately NOT the full Interaction
-    # Interpreter made authoritative -- it reuses Phase 2's
-    # RepresentationIntent classifier purely to recognize the small set of
-    # explicit phrasings this phase supports (cards/list/hide/restore; the
-    # side_by_side case is handled inside _try_workspace_command above,
-    # since "lado a lado" is already claimed by the existing spatial
-    # detector there). Activity/Content/Reasoning intents are still not
-    # routed through the interpreter anywhere. Phase 4 is expected to
-    # absorb this bridge into a single authoritative router; until then it
-    # stays a separate, documented seam that runs after
-    # _try_workspace_command/_try_active_task_turn so neither existing
-    # handler's priority changes.
+        return task_orchestrator.execute_active_task(self, ctx)
 
     def _try_attention_command(self, user_message: str) -> str | None:
         """Apply explicit visibility commands before representation changes."""
@@ -12773,30 +12321,6 @@ def _find_task_stack_match(tasks: list["ActiveTaskContext"], interpretation: Act
             if target_tokens.intersection(task_tokens):
                 return index
     return None
-
-
-def _generic_activity_question(ctx: "ActiveTaskContext", response_language: str = "pt-PT") -> str:
-    # Phase 7.7.1 (section 3/7): the conversational clarifying question
-    # around the (already-localized, Phase 7.7) task artifact card must
-    # ALSO respect response_language -- ctx.task_type (canonical) is
-    # unchanged, only the rendered sentence localizes.
-    if ctx.task_type == "plan_trip":
-        if ctx.parameters.get("destination"):
-            return localize("task.activity_question.plan_trip_with_destination", response_language)
-        return localize("task.activity_question.plan_trip_no_destination", response_language)
-    if ctx.task_type == "make_decision":
-        return localize("task.activity_question.make_decision", response_language)
-    if ctx.task_type == "study_topic":
-        return localize("task.activity_question.study_topic", response_language)
-    if ctx.task_type == "research_topic":
-        return localize("task.activity_question.research_topic", response_language)
-    if ctx.task_type == "generic_comparison":
-        return localize("task.activity_question.generic_comparison", response_language)
-    if ctx.task_type == "generic_activity":
-        return localize("task.activity_question.generic_activity", response_language)
-    if ctx.task_type == "writing":
-        return localize("task.activity_question.writing", response_language)
-    return localize("task.activity_question.default", response_language)
 
 
 def _generic_task_title(ctx: "ActiveTaskContext", response_language: str = "pt-PT") -> str:
