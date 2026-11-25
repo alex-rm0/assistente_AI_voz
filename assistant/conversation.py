@@ -21,13 +21,19 @@ from assistant.turn_input import TurnInput, respond_to_turn
 from assistant.task_activity import (
     ActivityInterpretation,
     _ACTIVITY_SWITCH_PHRASES,
+    _LEADING_ARTICLE_RE,
     _TASK_CANCEL_PHRASES,
     _TASK_EXPLICIT_EXIT_PHRASES,
     _TASK_PAUSE_PHRASES,
     _TASK_RESUME_PHRASES,
     _detect_new_task_intent,
     _detect_task_control_action,
+    _extract_comparison_options_from_text,
+    _extract_generic_activity_fields,
+    _infer_generic_comparison_category,
     _interpret_activity,
+    _missing_generic_activity_fields,
+    _normalize_extracted_name,
     _task_metadata,
 )
 from assistant.task_state import find_task_by_id, pause_active_task, resume_task
@@ -12921,23 +12927,12 @@ _TOPIC_ABOUT_RE = re.compile(
     r"\b(?:sobre|acerca\s+de|relativamente\s+a|em\s+rela[cç][aã]o\s+a)\s+(.+)$",
     re.IGNORECASE,
 )
-_LEADING_ARTICLE_RE = re.compile(r"^(?:o|a|os|as|um|uma)\s+", re.IGNORECASE)
 # "esclarecimentos sobre uma matéria" -- "uma matéria" is a placeholder, not
 # a real topic; a vague noun alone must NOT get locked in as the final
 # topic, or a genuinely specific follow-up ("o pipeline gráfico, a fase de
 # geometry processing") would never get a chance to fill the field (section
 # 13's existing behavior, must keep working unchanged).
 _VAGUE_TOPIC_WORDS = {"assunto", "coisa", "materia", "duvida", "duvidas", "questao", "tema", "topico", "ajuda", "esclarecimento", "esclarecimentos"}
-
-
-def _normalize_extracted_name(text: str) -> str:
-    # "Preservar capitalização normalizada" -- always Title Case each word,
-    # regardless of how the source text was cased (voice-to-text input is
-    # typically all-lowercase). No diacritic restoration attempted (e.g.
-    # "luis" stays "Luis", not "Luís") -- that would require a name
-    # dictionary, explicitly out of scope ("não implementar NER pesado").
-    cleaned = _LEADING_ARTICLE_RE.sub("", text.strip())
-    return " ".join(word.capitalize() for word in cleaned.split())
 
 
 def _extract_role_course_name(raw_text: str) -> dict[str, str]:
@@ -12970,221 +12965,6 @@ def _extract_role_course_name(raw_text: str) -> dict[str, str]:
                 result[key] = _normalize_extracted_name(_clean_course_text(cleaned)) if key == "course" else _normalize_extracted_name(cleaned)
         return result
     return {}
-
-
-_CONTENT_REQUEST_VERBS = ("mostra", "sugere", "da me", "dá-me", "quero ver", "apresenta")
-
-
-def _looks_like_content_request(cleaned: str, normalized_text: str) -> bool:
-    """Section 8: a GENERIC "produce N things matching X" content request
-    ("mostra-me 10 destinos em Portugal") -- deliberately just a number plus
-    a request verb, never a travel/study/decision-specific pattern. Content
-    generation itself is out of scope here (see ActiveTaskContext.
-    requested_outputs' own docstring); this only decides whether the
-    utterance should be preserved structurally instead of falling into the
-    plain collected_facts note dump below."""
-    if not re.search(r"\d", cleaned):
-        return False
-    return contains_any_phrase(normalized_text, _CONTENT_REQUEST_VERBS)
-
-
-def _extract_comparison_options_from_text(raw_text: str) -> list[str]:
-    options = extract_explicit_alternatives(raw_text)
-    if options:
-        return options
-    # Direct imperatives ("compara Samsung com Apple") are routed by the
-    # activity layer as comparison starts, but they do not use the broader
-    # "vamos comparar ..." alternatives trigger. For a new comparison, those
-    # operands are still the semantic options; criteria remain follow-up
-    # requests once the comparison already has options.
-    direct_options = extract_comparison_criteria(raw_text)
-    if len(direct_options) >= 2 and message_implies_comparison(raw_text):
-        return [_capitalize_initial_word(option) for option in direct_options]
-    return []
-
-
-def _capitalize_initial_word(text: str) -> str:
-    cleaned = text.strip()
-    if not cleaned:
-        return ""
-    return cleaned[:1].upper() + cleaned[1:]
-
-
-def _extract_generic_activity_fields(
-    ctx: "ActiveTaskContext",
-    raw_text: str,
-    normalized_text: str,
-    *,
-    allow_unclassified_note: bool = True,
-) -> list[str]:
-    updated: list[str] = []
-    cleaned = raw_text.strip(" .,!?;:")
-    if not cleaned:
-        return updated
-    if _looks_like_content_request(cleaned, normalized_text):
-        if cleaned not in ctx.requested_outputs:
-            ctx.requested_outputs.append(cleaned)
-        updated.append("requested_output")
-    if ctx.task_type == "plan_trip":
-        if contains_any_phrase(normalized_text, ("a partir de", "a partir do", "a partir da", "partir de", "desde ")) and not ctx.parameters.get("origin"):
-            origin_match = re.search(r"\b(?:a partir d[eo]s?|partir d[eo]s?|desde)\s+([A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ' -]{1,40})", raw_text, flags=re.IGNORECASE)
-            if origin_match:
-                ctx.parameters["origin"] = _normalize_extracted_name(origin_match.group(1).strip(" .,!?;:"))
-                updated.append("origin")
-        if re.search(r"\b\d+\s*(?:euros|eur|€)\b", normalized_text) and not ctx.parameters.get("budget_max"):
-            budget_match = re.search(r"\b(\d+)\s*(?:euros|eur|€)\b", raw_text, flags=re.IGNORECASE)
-            if budget_match:
-                ctx.parameters["budget_max"] = f"{budget_match.group(1)} euros"
-                updated.append("budget_max")
-        if re.search(r"\b\d+\s+dias\b", normalized_text) and not ctx.parameters.get("duration"):
-            duration_match = re.search(r"\b(\d+\s+dias)\b", raw_text, flags=re.IGNORECASE)
-            if duration_match:
-                ctx.parameters["duration"] = duration_match.group(1)
-                updated.append("duration")
-        if contains_any_phrase(normalized_text, ("voos curtos", "voo curto", "sem voos muito longos")) and not ctx.parameters.get("flight_constraint"):
-            ctx.parameters["flight_constraint"] = "voos curtos"
-            updated.append("flight_constraint")
-        if "norte de portugal" in normalized_text and not ctx.parameters.get("destination"):
-            ctx.parameters["destination"] = "Norte de Portugal"
-            updated.append("destination")
-        elif "portugal" in normalized_text and not ctx.parameters.get("destination"):
-            ctx.parameters["destination"] = "Portugal"
-            updated.append("destination")
-        if contains_any_phrase(normalized_text, ("descansar", "descanso", "calmo", "tranquilo")) and not ctx.parameters.get("travel_style"):
-            ctx.parameters["travel_style"] = "descanso"
-            updated.append("travel_style")
-        elif contains_any_phrase(normalized_text, ("aventura", "road trip", "ir mudando")) and not ctx.parameters.get("travel_style"):
-            ctx.parameters["travel_style"] = "aventura"
-            updated.append("travel_style")
-        elif contains_any_phrase(normalized_text, ("conhecer sitios", "conhecer sítios", "cidades", "natureza")) and not ctx.parameters.get("travel_style"):
-            ctx.parameters["travel_style"] = "exploracao"
-            updated.append("travel_style")
-    elif ctx.task_type == "study_topic":
-        if not ctx.parameters.get("topic"):
-            ctx.parameters["topic"] = cleaned
-            updated.append("topic")
-    elif ctx.task_type == "make_decision":
-        if contains_any_phrase(normalized_text, ("entre", "duas", "opcoes", "opções")) and not ctx.parameters.get("options"):
-            ctx.parameters["options"] = cleaned
-            updated.append("options")
-    elif ctx.task_type == "research_topic":
-        if not ctx.parameters.get("topic"):
-            ctx.parameters["topic"] = cleaned
-            updated.append("topic")
-    elif ctx.task_type == "generic_comparison":
-        if not ctx.parameters.get("category"):
-            category = _infer_generic_comparison_category(normalized_text)
-            if category:
-                ctx.parameters["category"] = category
-                updated.append("category")
-        if not ctx.parameters.get("options"):
-            options = _extract_comparison_options_from_text(raw_text)
-            if options:
-                ctx.parameters["options"] = " e ".join(options)
-                updated.append("options")
-        if _looks_like_comparison_priority_statement(normalized_text):
-            updated.append("preference")
-        if contains_any_phrase(normalized_text, ("compara", "comparar", "criterios", "critérios", "bateria", "camara", "câmara", "autonomia", "custa", "esta a", "está a", "preco", "preço", "suporte")):
-            if "preference" not in updated and cleaned not in ctx.requested_outputs:
-                ctx.requested_outputs.append(cleaned)
-                updated.append("requested_output")
-    elif ctx.task_type == "generic_activity":
-        if not ctx.parameters.get("topic"):
-            ctx.parameters["topic"] = cleaned
-            updated.append("topic")
-    elif ctx.task_type == "writing":
-        if not ctx.parameters.get("subject"):
-            ctx.parameters["subject"] = cleaned
-            updated.append("subject")
-    if allow_unclassified_note and not updated and cleaned not in ctx.collected_facts and len(cleaned.split()) <= 40:
-        ctx.collected_facts.append(cleaned)
-        updated.append("note")
-    elif _should_preserve_raw_activity_note(updated) and cleaned not in ctx.collected_facts:
-        ctx.collected_facts.append(cleaned)
-    return updated
-
-
-def _infer_generic_comparison_category(normalized_text: str) -> str:
-    if contains_any_phrase(normalized_text, ("telemovel", "telemoveis", "telefone", "telefones", "iphone", "smartphone", "smartphones")):
-        return "telemóveis"
-    if contains_any_phrase(normalized_text, ("proposta", "propostas", "fornecedor", "fornecedores")):
-        return "propostas"
-    return ""
-
-
-def _should_preserve_raw_activity_note(updated_fields: list[str]) -> bool:
-    if not updated_fields or "preference" in updated_fields:
-        return False
-    semantic_fields = {
-        "origin",
-        "destination",
-        "date_range",
-        "duration",
-        "budget",
-        "budget_max",
-        "travel_style",
-        "flight_constraint",
-        "options",
-        "category",
-        "subject",
-        "topic",
-    }
-    return bool(set(updated_fields).isdisjoint(semantic_fields))
-
-
-def _looks_like_comparison_priority_statement(normalized_text: str) -> bool:
-    if not contains_any_phrase(
-        normalized_text,
-        ("mais importante", "valorizo mais", "pesa mais", "importa menos", "menos do que", "dou mais importancia", "dou mais importância"),
-    ):
-        return False
-    return contains_any_phrase(
-        normalized_text,
-        (
-            "camara",
-            "camera",
-            "câmara",
-            "fotografia",
-            "video",
-            "vídeo",
-            "bateria",
-            "autonomia",
-            "suporte",
-            "apoio",
-            "preco",
-            "preço",
-            "custo",
-            "localizacao",
-            "localização",
-            "zona",
-        ),
-    )
-
-
-def _missing_generic_activity_fields(ctx: "ActiveTaskContext") -> list[str]:
-    if ctx.task_type == "plan_trip":
-        if not ctx.parameters.get("travel_style"):
-            return ["travel_style"]
-        return []
-    if ctx.task_type == "make_decision":
-        if not ctx.parameters.get("criteria"):
-            return ["criteria"]
-        return []
-    if ctx.task_type == "study_topic":
-        if not ctx.parameters.get("materials"):
-            return ["materials"]
-        return []
-    if ctx.task_type == "research_topic":
-        if not ctx.parameters.get("scope"):
-            return ["scope"]
-        return []
-    if ctx.task_type in ("generic_comparison", "generic_activity"):
-        return []
-    if ctx.task_type == "writing":
-        if ctx.artifact_type == "unknown":
-            return ["artifact_type"]
-        return []
-    return []
 
 
 def _generic_activity_question(ctx: "ActiveTaskContext", response_language: str = "pt-PT") -> str:
