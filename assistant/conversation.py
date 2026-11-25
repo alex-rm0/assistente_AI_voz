@@ -1794,37 +1794,10 @@ class AssistantEngine:
         self.clear_conversation()
 
     def clear_conversation(self) -> None:
-        self.memory.clear()
-        self._reset_transient_context()
-        self._conversation_segment_start = 0
-        self._queue_ui_event("conversation_cleared", {})
+        session_lifecycle.clear_conversation(self)
 
     def _reset_transient_context(self, *, preserve_curiosity: bool = False) -> None:
-        getattr(self.memory, "begin_current_conversation", lambda: None)()
-        self._work_session.memory_consent = MemoryConsent()
-        self._work_session.optional_questions_paused = False
-        if not preserve_curiosity:
-            self._work_session.curiosity.clear()
-        self._active_operation_type = ""
-        self._active_operation_topic = ""
-        self._active_operation_id = ""
-        self._active_operation_ttl = 0
-        self._active_memory_topic = ""
-        self._active_memory_entity_id = None
-        self._active_memory_recall_ttl = 0
-        self._pending_writing_task = None
-        self._pending_user_intent = None
-        self._pending_document_task = None
-        self._active_document_context = None
-        self._active_task_context = None
-        self._paused_task_stack = []
-        self._work_session.prepared_output.clear()
-        self._work_session.last_export = ""
-        self._work_session.export_focus = None
-        self.active_contexts = []
-        self.last_context_debug = ""
-        self.last_cognitive_reasoning = None
-        self.last_cognitive_strategy = None
+        session_lifecycle.reset_transient_context(self, preserve_curiosity=preserve_curiosity)
 
     def history(self) -> list[dict[str, str]]:
         return self.memory.load()
@@ -2140,11 +2113,7 @@ class AssistantEngine:
     def _try_topic_shift(self, user_message: str) -> str | None:
         if not _is_topic_shift_request(user_message):
             return None
-        self._reset_transient_context(preserve_curiosity=True)
-        self._conversation_segment_start = 0
-        _debug_print("ECHO_DEBUG_UI", "topic_shift_detected=True")
-        self._queue_ui_event("topic_changed", {})
-        return localize("conversation.new_topic", self.response_language)
+        return session_lifecycle.change_topic(self, _debug_print)
 
     def _queue_ui_event(self, event_type: str, payload: dict[str, object] | None = None) -> None:
         event = {
@@ -7035,10 +7004,7 @@ class AssistantEngine:
             self.session_manager.record_tool_used(tool_name)
 
     def _reset_session_continuity(self) -> None:
-        getattr(self.memory, "begin_current_conversation", lambda: None)()
-        self._conversation_segment_start = 0
-        self._work_session.optional_questions_paused = False
-        self._work_session.curiosity.clear()
+        session_lifecycle.reset_session_continuity(self)
 
     def close_session(self, reason: str = "fecho da aplicacao") -> None:
         session_lifecycle.close_session(self.session_manager, self.context_observer, reason, self._remember_session_summary)

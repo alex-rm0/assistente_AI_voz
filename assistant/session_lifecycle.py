@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from assistant.personal_memory_commands import MemoryConsent
 from assistant.presence_manager import PresenceState
+from assistant.response_language import localize
 from assistant.session_manager import SessionManager, SessionSummary
 
 
@@ -91,3 +93,53 @@ def remember_session_summary(memory, summary) -> None:
             f"proximo_passo={summary.next_suggested_step or 'sem inferencia'}."
         )
         remember_context_summary(content, project=summary.main_project)
+
+
+def clear_conversation(engine) -> None:
+    engine.memory.clear()
+    engine._reset_transient_context()
+    engine._conversation_segment_start = 0
+    engine._queue_ui_event("conversation_cleared", {})
+
+
+def reset_transient_context(engine, *, preserve_curiosity: bool = False) -> None:
+    getattr(engine.memory, "begin_current_conversation", lambda: None)()
+    engine._work_session.memory_consent = MemoryConsent()
+    engine._work_session.optional_questions_paused = False
+    if not preserve_curiosity:
+        engine._work_session.curiosity.clear()
+    engine._active_operation_type = ""
+    engine._active_operation_topic = ""
+    engine._active_operation_id = ""
+    engine._active_operation_ttl = 0
+    engine._active_memory_topic = ""
+    engine._active_memory_entity_id = None
+    engine._active_memory_recall_ttl = 0
+    engine._pending_writing_task = None
+    engine._pending_user_intent = None
+    engine._pending_document_task = None
+    engine._active_document_context = None
+    engine._active_task_context = None
+    engine._paused_task_stack = []
+    engine._work_session.prepared_output.clear()
+    engine._work_session.last_export = ""
+    engine._work_session.export_focus = None
+    engine.active_contexts = []
+    engine.last_context_debug = ""
+    engine.last_cognitive_reasoning = None
+    engine.last_cognitive_strategy = None
+
+
+def change_topic(engine, debug_print) -> str:
+    engine._reset_transient_context(preserve_curiosity=True)
+    engine._conversation_segment_start = 0
+    debug_print("ECHO_DEBUG_UI", "topic_shift_detected=True")
+    engine._queue_ui_event("topic_changed", {})
+    return localize("conversation.new_topic", engine.response_language)
+
+
+def reset_session_continuity(engine) -> None:
+    getattr(engine.memory, "begin_current_conversation", lambda: None)()
+    engine._conversation_segment_start = 0
+    engine._work_session.optional_questions_paused = False
+    engine._work_session.curiosity.clear()
