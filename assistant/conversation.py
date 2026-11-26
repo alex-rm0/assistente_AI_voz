@@ -167,7 +167,6 @@ from assistant.response_language import (
     looks_mixed_for_language,
     normalize_response_language,
     response_language_instruction,
-    response_language_status,
     simple_social_response,
     translation_instruction,
 )
@@ -185,6 +184,7 @@ from assistant.tools import (
     read_workspace_file_content,
 )
 from assistant.ui_event_adapter import UIEventAdapter
+from assistant.voice_control import VoiceControl
 from assistant.voice_critic import VoiceCritic, detect_semantic_conflict, detect_subject_swap, has_voice_issue
 from assistant.voice_input import (
     MicrophoneCheckError,
@@ -448,6 +448,7 @@ class AssistantEngine:
         model_runtime=None,
         now_provider=None,
         semantic_extractor: SemanticExtractor | None = None,
+        voice_control: VoiceControl | None = None,
     ) -> None:
         self.llm = llm
         self.memory = memory
@@ -571,6 +572,7 @@ class AssistantEngine:
         self.delegation = DelegationManager()
         self.language_base = "pt-PT"
         self.tts_manager = tts_manager
+        self._voice_control = voice_control
         self.model_runtime = model_runtime
         self.response_language = self._load_response_language_preference()
         self.current_language = legacy_language_value(self.response_language)
@@ -1714,16 +1716,11 @@ class AssistantEngine:
             return runtime_store
         return getattr(self.tts_manager, "store", None)
 
+    def _voice_controls(self) -> VoiceControl:
+        return self._voice_control or VoiceControl.from_manager(self.tts_manager)
+
     def _coordinate_tts_voice_for_language(self, language: str) -> None:
-        manager = self.tts_manager
-        setter = getattr(manager, "set_active_voice", None)
-        if not callable(setter):
-            return
-        target = "english_british_primary" if normalize_response_language(language) == ENGLISH_GB else "portuguese_ptpt_primary"
-        try:
-            setter(target)
-        except Exception:
-            pass
+        self._voice_controls().coordinate_language(language)
 
     def _system_prompt_for_agent(self, active_contexts: list[ActiveContext]) -> str:
         return (
@@ -5654,50 +5651,10 @@ class AssistantEngine:
         return f"{status}\n\n{tts_status}" if tts_status else status
 
     def _tts_status_summary(self) -> str:
-        english = normalize_response_language(self.response_language) == ENGLISH_GB
-        manager = self.tts_manager
-        diagnostics = getattr(manager, "diagnostics", None)
-        if not callable(diagnostics):
-            return "TTS is not connected in this session." if english else "TTS: não está ligado nesta sessão."
-        try:
-            data = diagnostics()
-        except Exception:
-            return "TTS: I couldn't check availability." if english else "TTS: não consegui verificar a disponibilidade."
-        available = bool(data.get("available"))
-        active_voice_id = str(data.get("active_voice_id") or "")
-        resolved = str(data.get("resolved_voice_name") or data.get("resolved_voice_id") or "")
-        slots = data.get("logical_slots") if isinstance(data.get("logical_slots"), list) else []
-        slot_lines = []
-        for slot in slots:
-            if not isinstance(slot, dict):
-                continue
-            usable = ("available" if slot.get("usable") else "unavailable") if english else ("disponível" if slot.get("usable") else "indisponível")
-            slot_lines.append(f"- {slot.get('raw_id')}: {usable}")
-        language_label = response_language_status(self.response_language)
-        if english:
-            header = (f"Response language: {language_label}.\n"
-                      f"TTS: {'available' if available else 'no compatible local voice'}.\n"
-                      f"Active voice: {active_voice_id or 'none'}.\nResolved voice: {resolved or 'none'}.")
-            return header + ("\n" + "\n".join(slot_lines) if slot_lines else "")
-        header = (
-            f"Idioma da resposta: {language_label}.\n"
-            f"TTS: {'disponível' if available else 'não encontrei uma voz local compatível'}.\n"
-            f"Voz ativa: {active_voice_id or 'nenhuma'}.\n"
-            f"Voz resolvida: {resolved or 'nenhuma'}."
-        )
-        if slot_lines:
-            return header + "\n" + "\n".join(slot_lines)
-        return header
+        return self._voice_controls().status_summary(self.response_language)
 
     def _try_tts_command(self, user_message: str) -> str | None:
-        manager = self.tts_manager
-        handler = getattr(manager, "handle_voice_command", None)
-        if not callable(handler):
-            return None
-        result = handler(user_message)
-        if not getattr(result, "handled", False):
-            return None
-        return str(getattr(result, "message", "") or "Está feito.")
+        return self._voice_controls().try_command(user_message)
 
     def _try_conversational_refinement(self, user_message: str) -> str | None:
         text = _normalize_text(user_message).strip(" .,!?:;")

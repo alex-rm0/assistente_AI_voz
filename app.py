@@ -30,6 +30,7 @@ from assistant.secret_storage import WindowsCredentialManagerSecretStorage, reso
 from assistant.task_research import OllamaSemanticExtractor
 from assistant.tts import TTSManager
 from assistant.tool_registry import tool_registry
+from assistant.voice_control import VoiceControl
 from assistant.voice_input import check_voice_runtime
 
 # Importing assistant.tools registers all built-in tools automatically.
@@ -328,7 +329,7 @@ def main() -> int:
         voice_min_record_seconds=voice_min_record_seconds,
         voice_model=voice_config.get("model", "base"),
         voice_language=voice_config.get("language", "pt"),
-        tts_manager=tts_manager,
+        voice_control=VoiceControl.from_manager(tts_manager),
         model_runtime=model_runtime,
         semantic_extractor=semantic_extractor,
     )
