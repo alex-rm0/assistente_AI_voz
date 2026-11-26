@@ -3,7 +3,6 @@ from __future__ import annotations
 import re
 import threading
 import time
-import traceback
 import unicodedata
 import os
 import hashlib
@@ -15,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from assistant.agent import Agent, AgentContext, system_state_tool_intent
-from assistant import presence_turn, session_lifecycle, task_orchestrator
+from assistant import presence_turn, response_lifecycle, session_lifecycle, task_orchestrator
 from assistant.task_orchestrator import _generic_activity_question as _generic_activity_question
 from assistant.session_lifecycle import session_summary_has_content as session_summary_has_content
 from assistant.turn_input import TurnInput, respond_to_turn
@@ -102,7 +101,7 @@ from assistant.interaction_interpreter import (
 )
 from assistant.long_term_memory import LongTermMemory, MemoryCategory
 from assistant.memory import ConversationMemory, contests_previous_assistant as _contests_previous_assistant
-from assistant.model_provider import ProviderConfigurationError, ProviderTimeoutError
+from assistant.model_provider import ProviderTimeoutError
 from assistant.representation import (
     RepresentationConstraint,
     RepresentationState,
@@ -754,54 +753,10 @@ class AssistantEngine:
         return LocalCoreTurns(self)
 
     def _handle_unexpected_error(self, user_message: str, exc: Exception) -> str:
-        if isinstance(exc, ProviderConfigurationError):
-            return self._handle_provider_configuration_error(user_message, exc)
-        print("[ECHO ERROR] stage=AssistantEngine.respond")
-        print(f"[ECHO ERROR] type={type(exc).__name__}")
-        print(f"[ECHO ERROR] message={exc}")
-        print(f"[ECHO ERROR] user_message={user_message}")
-        if _echo_debug_errors_enabled():
-            traceback.print_exc()
-        if self._turn_trace is None:
-            # Only reachable if the crash happened before _begin_turn_trace
-            # ran this turn (e.g. inside session_manager bookkeeping) — start
-            # one now so the eval/telemetry API still reports this turn's
-            # exception instead of silently reusing the previous turn's data.
-            self._begin_turn_trace(user_message)
-        if self._turn_trace is not None:
-            self._turn_trace["exception_type"] = type(exc).__name__
-            self._turn_trace["exception_message"] = str(exc)
-        fallback = "Desculpa, tive um problema técnico a processar isso. Podes repetir ou reformular a pergunta?"
-        return self._complete_turn(
-            user_message,
-            fallback,
-            "INTERNAL_ERROR",
-            remember=False,
-            technical=True,
-            selected_path="INTERNAL_ERROR",
-        )
+        return response_lifecycle.handle_unexpected_error(self, user_message, exc)
 
     def _handle_provider_configuration_error(self, user_message: str, exc: ProviderConfigurationError) -> str:
-        print("[ECHO PROVIDER ERROR]")
-        print(f"provider={exc.provider}")
-        print(f"provider_error_type={exc.provider_error_type}")
-        print(f"message={exc}")
-        if self._turn_trace is None:
-            self._begin_turn_trace(user_message)
-        if self._turn_trace is not None:
-            self._turn_trace["exception_type"] = type(exc).__name__
-            self._turn_trace["exception_message"] = str(exc)
-            self._turn_trace["provider"] = exc.provider
-            self._turn_trace["provider_error_type"] = exc.provider_error_type
-            self._turn_trace["fallback_used"] = False
-        return self._complete_turn(
-            user_message,
-            str(exc),
-            "PROVIDER_ERROR",
-            remember=False,
-            technical=True,
-            selected_path="PROVIDER_ERROR",
-        )
+        return response_lifecycle.handle_provider_configuration_error(self, user_message, exc)
 
     def _respond_inner(self, user_message: str) -> str:
         user_message = str(user_message or "")
@@ -5845,41 +5800,11 @@ class AssistantEngine:
         selected_path: str | None = None,
         tools_used: tuple[str, ...] = (),
     ) -> str:
-        final_response = self._finalize_response(
-            user_message=user_message,
-            response=response,
-            source=source,
-            technical=technical,
-            tool_confirmation=tool_confirmation,
-            selected_path=selected_path,
-            tools_used=tools_used,
+        return response_lifecycle.complete_turn(
+            self, user_message, response, source, remember=remember,
+            technical=technical, tool_confirmation=tool_confirmation,
+            selected_path=selected_path, tools_used=tools_used,
         )
-        if has_mojibake_markers(final_response):
-            debug_text_encoding("assistant_engine_final_response", final_response)
-        if not self._last_response_blocked:
-            # Semantic export ownership survives language changes and social turns;
-            # an interrupted workflow must not reclaim another activity's output.
-            path = selected_path or source
-            if path == "DOCUMENT_TASK" and self._active_document_context is not None:
-                self._work_session.export_focus = ("document", self._active_document_context.resolved_file)
-            elif path.startswith("TASK_") and path != "TASK_INTELLIGENCE" and self._active_task_context is not None:
-                self._work_session.export_focus = ("task", self._active_task_context.id)
-            elif path == "WRITING_TASK" and self._pending_writing_task is not None:
-                self._work_session.export_focus = ("writing", self._pending_writing_task.active_artifact_id)
-            elif path == "TEXT_SUMMARIZATION":
-                self._work_session.export_focus = ("summary", "current")
-        if selected_path == "TEXT_SUMMARIZATION" and not self._last_response_blocked:
-            self._work_session.prepared_output = {"content": final_response, "title": localize("artifact.summary", self.response_language)}
-        if remember:
-            self._remember_pair(user_message, final_response)
-        self._last_selected_path = selected_path or source
-        self._end_turn_trace(
-            selected_path=selected_path or source,
-            response_source=source,
-            tools_used=tools_used,
-            final_response=final_response,
-        )
-        return final_response
 
     def _finalize_response(
         self,
@@ -6022,17 +5947,7 @@ class AssistantEngine:
         )
 
     def _begin_turn_trace(self, user_message: str) -> None:
-        self._canonical_interpretation = None
-        self._routing_decision = None
-        self._turn_trace = {
-            "user_message": user_message,
-            "llm_start": self._llm_chat_count(),
-            "llm_sources_start": len(getattr(self.llm, "chat_call_sources", ())),
-            # Only flipped to True by _record_document_trace once a turn
-            # reaches a normal exit path -- stays False if the turn instead
-            # ends via _handle_unexpected_error (an uncaught exception).
-            "request_finished_cleanly": False,
-        }
+        response_lifecycle.begin_turn_trace(self, user_message)
 
     def _run_shadow_interpreter(self, user_message: str) -> None:
         """Classifies this utterance once through the Interaction
@@ -11445,10 +11360,6 @@ def _extract_research_query(message: str) -> str:
 def _debug_print(env_name: str, message: str) -> None:
     if os.environ.get(env_name, "").strip().lower() in {"1", "true", "yes", "on"}:
         print(message)
-
-
-def _echo_debug_errors_enabled() -> bool:
-    return os.environ.get("ECHO_DEBUG_ERRORS", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _is_memory_inventory_query(message: str) -> bool:
