@@ -102,6 +102,10 @@ def main() -> int:
     parser.add_argument("--provider", choices=("ollama", "anthropic"), default="", help="Model provider for this run")
     parser.add_argument("--model", default="", help="Model name for this run")
     parser.add_argument("--model-mode", choices=("local", "claude", "automatic"), default="", help="Model routing mode")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--persistent-core", action="store_true", help="Connect Echo OS to a persistent local Core")
+    modes.add_argument("--core-service", action="store_true", help="Run the local Core without a window")
+    modes.add_argument("--stop-core", action="store_true", help="Stop the persistent local Core")
     args, qt_args = parser.parse_known_args()
 
     settings = load_settings()
@@ -152,6 +156,55 @@ def main() -> int:
     data_path = (BASE_DIR / memory_config.get("data_path", "data")).resolve()
     user_settings_store = UserSettingsStore(data_path / "user_settings.json")
     tts_manager = TTSManager(store=user_settings_store)
+
+    def build_echo_os_window(core, runtime):
+        from prototype_web_ui.window import EchoOSWindow
+
+        return EchoOSWindow(
+            core_turns=core,
+            title=app_name,
+            model_runtime=runtime,
+            voice_available=voice_runtime_enabled,
+            voice_model=voice_config.get("model", "base"),
+            voice_stt_settings=voice_config,
+            voice_language=voice_config.get("language", "pt"),
+            voice_sample_rate=voice_sample_rate,
+            voice_input_device=voice_input_device,
+            voice_auto_select_input=voice_auto_select_input,
+            voice_silent_rms_threshold=voice_silent_rms_threshold,
+            voice_channels=voice_channels,
+            voice_probe_duration=voice_probe_duration,
+            voice_min_record_seconds=voice_min_record_seconds,
+            voice_preroll_ms=voice_preroll_ms,
+            voice_ready_delay_ms=voice_ready_delay_ms,
+            voice_missing_dependencies=voice_missing,
+            tts_manager=tts_manager,
+        )
+
+    if args.persistent_core or args.core_service or args.stop_core:
+        if os.name != "nt":
+            parser.error("The persistent Core requires Windows")
+        from assistant.core.persistent_turns import PersistentCoreClient, open_core_listener
+
+    if args.stop_core:
+        try:
+            PersistentCoreClient(data_path).stop_service()
+        except FileNotFoundError:
+            pass
+        return 0
+    if args.persistent_core:
+        model_args = [
+            option for flag, value in (("--provider", args.provider), ("--model", args.model),
+                                       ("--model-mode", args.model_mode))
+            if value for option in (flag, value)
+        ]
+        client = PersistentCoreClient(data_path)
+        client.ensure_running(Path(__file__).resolve(), model_args)
+        qt_app = QApplication([sys.argv[0], *qt_args])
+        window = build_echo_os_window(client, client)
+        window.show()
+        return qt_app.exec()
+    listener = open_core_listener(data_path) if args.core_service else None
     secret_storage = WindowsCredentialManagerSecretStorage()
     memory = ConversationMemory(
         data_path=data_path,
@@ -343,30 +396,24 @@ def main() -> int:
         if observer_enabled and presence.can_observe_activity():
             context_observer.observe_once()
 
+    if listener is not None:
+        from assistant.core.persistent_turns import serve_core, workspace_snapshot
+
+        engine.system_health = SystemHealth(default_probes(
+            llm=llm, tts_manager=tts_manager,
+            get_response_language=lambda: engine.response_language,
+        ))
+        with listener:
+            serve_core(
+                listener, engine.core_turns, model_runtime,
+                snapshot=lambda: workspace_snapshot(engine._work_session),
+                observe=observe_context, observation_interval=max(1, observer_interval_ms / 1000),
+            )
+        return 0
+
     qt_app = QApplication([sys.argv[0], *qt_args])
     if args.ui == "echo-os":
-        from prototype_web_ui.window import EchoOSWindow
-
-        window = EchoOSWindow(
-            core_turns=engine.core_turns,
-            title=app_name,
-            model_runtime=model_runtime,
-            voice_available=voice_runtime_enabled,
-            voice_model=voice_config.get("model", "base"),
-            voice_stt_settings=voice_config,
-            voice_language=voice_config.get("language", "pt"),
-            voice_sample_rate=voice_sample_rate,
-            voice_input_device=voice_input_device,
-            voice_auto_select_input=voice_auto_select_input,
-            voice_silent_rms_threshold=voice_silent_rms_threshold,
-            voice_channels=voice_channels,
-            voice_probe_duration=voice_probe_duration,
-            voice_min_record_seconds=voice_min_record_seconds,
-            voice_preroll_ms=voice_preroll_ms,
-            voice_ready_delay_ms=voice_ready_delay_ms,
-            voice_missing_dependencies=voice_missing,
-            tts_manager=tts_manager,
-        )
+        window = build_echo_os_window(engine.core_turns, model_runtime)
         # "How are you?" is answered from these measurements (assistant/system_health.py).
         engine.system_health = SystemHealth(default_probes(
             llm=llm,

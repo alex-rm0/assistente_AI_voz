@@ -568,6 +568,12 @@ class EchoUIController(QObject):
         if self._ui_ready_received or self._shutdown_requested:
             return
         self._ui_ready_received = True
+        snapshot = getattr(self._core_turns, "workspace_snapshot", None)
+        if callable(snapshot):
+            try:
+                self._emit_ui_events(snapshot())
+            except Exception as exc:
+                _debug_ui(f"[Echo UI] workspace_restore_error={type(exc).__name__}")
         if self.voice_available:
             self._tts_startup_prewarm_timer.start(self._TTS_STARTUP_PREWARM_DELAY_MS)
 
