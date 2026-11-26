@@ -51,6 +51,28 @@ def incoming_echo_os_turn(turn: TurnInput, *, sender_id: str) -> IncomingMessage
                            privacy_class=PrivacyClass.PERSONAL, metadata=metadata)
 
 
+class CoreTurnClient(Protocol):
+    """Operations Echo OS can request from its Core connection."""
+
+    def attach_client(self) -> None: ...
+
+    def detach_client(self) -> bool: ...
+
+    def release_conversation_model(self) -> None: ...
+
+    def run_turn(
+        self, message: IncomingMessage, *, on_progress: Callable[[TurnProgress], None] | None = None,
+    ) -> TurnResult: ...
+
+    def cancel_turn(self) -> bool: ...
+
+    def get_response_language(self) -> str: ...
+
+    def clear_conversation(self) -> list[str]: ...
+
+    def report_workspace_capacity(self, report: WorkspaceCapacityReport) -> None: ...
+
+
 class _TurnEngine(Protocol):
     response_language: str
     llm: object
@@ -79,6 +101,13 @@ class LocalCoreTurns:
         self._pending_capacity: WorkspaceCapacityReport | None = None
         self._session_closed = False
         self._conversation_warmup: ModelWarmup | None = None
+
+    def attach_client(self) -> None:
+        self.warm_conversation_model()
+
+    def detach_client(self) -> bool:
+        """Finalize the session owned by this in-process connection."""
+        return self.close_session()
 
     def warm_conversation_model(self) -> None:
         if self._conversation_warmup is None:

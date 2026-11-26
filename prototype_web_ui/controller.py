@@ -13,7 +13,7 @@ import shiboken6
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 
 from assistant.core.contracts.turns import TurnProgress, TurnResult, WorkspaceCapacityReport
-from assistant.core.local_turns import LocalCoreTurns, incoming_echo_os_turn
+from assistant.core.local_turns import CoreTurnClient, incoming_echo_os_turn
 from assistant.model_warmup import ModelWarmup, unload_ollama_in_background
 from assistant.secret_storage import sanitize_secret_error
 from assistant.response_language import localize
@@ -51,7 +51,7 @@ class EchoRequestWorker(QObject):
     progress = Signal(object)
 
     def __init__(self, responder: Callable[[str], str] | None, message: str, *,
-                 turn_input: TurnInput | None = None, core_turns: LocalCoreTurns | None = None) -> None:
+                 turn_input: TurnInput | None = None, core_turns: CoreTurnClient | None = None) -> None:
         super().__init__()
         self.responder = responder
         self.message = message
@@ -391,7 +391,7 @@ class EchoUIController(QObject):
         responder: Callable[[str], str] | None = None,
         parent: QObject | None = None,
         *,
-        core_turns: LocalCoreTurns | None = None,
+        core_turns: CoreTurnClient | None = None,
         clear_conversation: Callable[[], None] | None = None,
         get_telemetry: Callable[[], dict | None] | None = None,
         model_runtime: Any | None = None,
@@ -549,7 +549,7 @@ class EchoUIController(QObject):
         # Started directly (a plain background thread, no Qt timer that could
         # fire after this controller's C++ object is gone).
         if self._core_turns is not None:
-            self._core_turns.warm_conversation_model()
+            self._core_turns.attach_client()
         else:
             self._model_warmup.start_ollama()
 
@@ -1650,7 +1650,7 @@ class EchoUIController(QObject):
                 on_complete()
             return
         self._shutdown_on_complete = on_complete
-        self._shutdown_session_close = self._core_turns.close_session if self._core_turns is not None else session_close
+        self._shutdown_session_close = self._core_turns.detach_client if self._core_turns is not None else session_close
         self.request_shutdown()
         self._poll_shutdown_drain()
 
