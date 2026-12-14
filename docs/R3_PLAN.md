@@ -49,6 +49,24 @@ Pior área: frases confusas — nunca pede para repetir; inventa reuniões, hora
 Critério de fecho da R3: passos 1–8 feitos; eval com o cérebro escolhido melhor que a baseline em
 todas as propriedades; teste de voz real do Alexandre aprovado.
 
+## Estado a 14/12/2026
+
+| # | Estado | Commits e evidência |
+|---|---|---|
+| 1 | Feito | `bfb5d8f`. Métricas revistas e baseline reavaliada em duas corridas, com resultados em `evals/results/conversation/r3_step1_comparison.md`. |
+| 2 | Não concluído | `4652ac5`, `7867c1c`, `54d6cc3`, `98db31d`. Deteção e pedido de repetição implementados, mas `speech_clarity.enforce` está desligado por omissão. Falta validar a meta de zero invenções nos casos confusos com a proteção ativa. |
+| 3 | Não concluído | `93c11b9`, `434d59c`, `63429a2`, `41c5c72`. Perfil integrado e seleção por relevância implementada. A avaliação com o perfil real registou 80% de discrição do perfil e 91% de conformidade de idioma. Falta demonstrar o critério de avaliação sem regressões. |
+| 4 | Feito no ensaio dedicado | `cda6a5d`, `4d3bae2`, `efa7730`. O ensaio dedicado registou 100% em `not_rude`, repetição e estado de sistema verificado. O Haiku ficou em 97% em `not_rude` na comparação de cérebros, abaixo dos 98% exigidos para confirmar o resultado na configuração escolhida. |
+| 5 | Feito | `557a19c`, `91f8ae2`, `fe19a68`, `fae827f`. Bloqueio de gravação e ferramenta de limpeza integrados. Uma consulta local em modo de leitura encontrou 12 memórias de uso frequente e 11 pedidos antigos num backup de 13/11 e zero candidatos nessas categorias na base atual. |
+| 6 | Feito | `6abf76b`, `9e81f06`, `7d29ea8`. Proposta, confirmação, recusa, consulta e esquecimento validados no ensaio de consentimento. |
+| 7 | Feito | `ab588b3`, `54383b1`, `991d571`, `2e2c21a`, `04cb383`, `0892418`. Comparação, decisão Haiku com reserva local, privacidade e orçamento integrados. O ficheiro de configuração continua a selecionar o modo local por omissão. |
+| 8 | Não concluído | `13a8026`, `639bc43`, `08cc47c`, integrados em `2f8b2f0`. TTS por frases entregue. Faltam o resumo falado de rascunhos/documentos longos e a medição do primeiro som abaixo de 2,5 s nesse fluxo. |
+
+**Fecho da R3 pendente.** Falta cumprir os critérios acima, demonstrar melhoria sobre a
+baseline em todas as propriedades com o cérebro escolhido e obter aprovação num teste real
+de voz do Alexandre. Na comparação com o Haiku, algumas métricas empataram, incluindo idioma
+e estado de sistema verificado. A aprovação da suite de software cobre regressões funcionais.
+
 ## Passo 6 — memória com consentimento (13/11)
 
 - `assistant/personal_memory_commands.py` trata pedidos explícitos PT/EN antes do LLM e confirma

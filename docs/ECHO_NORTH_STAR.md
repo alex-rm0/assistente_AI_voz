@@ -249,22 +249,23 @@ Registo de execução de primeira classe, não memória conversacional.
 
 "O que fizeste hoje?" responde-se **deterministicamente a partir do ledger**, nunca da memória.
 
-## 9. Onde estamos (2026-11-11)
+## 9. Onde estamos (2026-12-14)
 
 | Peça | Estado |
 |---|---|
 | Echo OS, voz (wake, VAD, barge-in, STOP, sleep), TTS Pocket | Funcional e estabilizado (ronda 1) |
 | STT na GPU (faster-whisper turbo) | No main, opt-in; falta validação de qualidade e passar a default |
-| Motor de conversa, tasks, workspace cognitivo | Funcional; conversa limitada pelo llama3.1:8b |
+| Motor de conversa, tasks, workspace cognitivo | Funcional. A configuração predefinida é local. Haiku com reserva llama3.1:8b está disponível através do modo automático, sujeito à configuração, privacidade e orçamento. |
 | Idioma, guards anti-invenção, pedidos vagos | Estabilizados |
-| Memória longa | Limpa (55 memórias), sem embeddings; perfil pessoal quase vazio |
+| Memória longa | Limpeza de ruído e memória pessoal com confirmação integradas. Perfil-núcleo local com seleção de factos por relevância. |
 | Presença (estados, question discipline) | Fundação; política de atenção ainda não existe |
 | Briefing / sugestões proativas | Esboço, só a partir de tarefas e memória local |
-| Contratos do Core (EchoEvent, ledger, privacidade, autonomia) | **Não existem** |
-| Núcleo separado da janela | **Não existe** |
-| Agendador / vigias | **Não existem** (só o Context Observer dentro da app) |
+| **R3 — Cérebro e conhecimento** | Em curso. Comparação, encaminhamento de modelos, personalidade e memória com consentimento integrados. Faltam a aceitação de clareza/perfil, o resumo falado de conteúdo longo e a validação de fecho com eval comparável e voz real. Ver [R3_PLAN.md](R3_PLAN.md). |
+| **F0 — Contratos do Core** | Contratos de eventos, atenção, mensagens, ações, privacidade, autonomia e saúde entregues com validação, testes e versões (`781c5bf`, `56b64d3`). API local de turnos e contrato de ligação do cliente entregues (`d201302`, `75d9abd)). Fecho pendente. O contrato de cliente ainda vive no adaptador local, a montagem da telemetria continua no motor de conversa e falta completar a independência da fronteira voz/Core, incluindo a saúde do STT da janela no modo persistente (§10.1). |
+| **F1 — Core persistente** | Primeiro marco experimental em `0b135f4`. Echo OS liga-se por pipe nomeado autenticado no Windows com `--persistent-core`. A prova automatizada manteve o mesmo processo e rascunho após fechar e reabrir a janela. A F1 por omissão continua pendente do fecho da F0, arranque com o Windows, recuperação após falha do Core e validação de paridade. |
+| Agendador / vigias | Context Observer disponível, incluindo no Core persistente. O agendador e os vigias dedicados estão por implementar. |
 | Email, calendário, sites, Telegram | **Não existem** |
-| conversation.py ~15k linhas | Dívida estrutural (§10.1) |
+| Dívida de `conversation.py` | Sessão, tarefas, ferramentas, Presence, verificações e ciclo da resposta já têm módulos próprios. A telemetria e parte da coordenação de voz continuam a exigir trabalho para fechar o §10.1. |
 
 ## 10. Caminho
 
